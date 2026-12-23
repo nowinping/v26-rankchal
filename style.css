@@ -227,3 +227,8 @@ details.all > section { padding-top: 8px; }
 .pages button[aria-current=page] { color: var(--ink); border-color: var(--accent); }
 .fix small { font-size: 13px; color: var(--sub); }
 .fix label.f { align-content: start; }
+.gw h4 { margin: 14px 0 0; font-size: 14px; } .gw h4 small { color: var(--sub); font-weight: 500; font-size: 13px; }
+.vsl > div { align-self: start; }
+.vsl .ab { color: var(--ink); } .vsl .ab strong { font-size: 16px; }
+.vs th small { font-weight: 500; }
+.pick { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--sub); } .pick select { color: var(--ink); font-size: 16px; }

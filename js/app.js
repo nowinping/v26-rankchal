@@ -456,32 +456,39 @@
     const at = seasons.indexOf(id), go = (to, sign, name) => `<button class="btn" data-open="${to || ''}" aria-label="${name}" ${to ? '' : 'disabled'}>${sign}</button>`;
     return `<div class="week" role="group" aria-label="볼 기간">${go(seasons[at + 1], '‹', '앞 기간')}<select id="seasonSel" aria-label="기간">${seasons.map((x) => `<option value="${x}" ${x === id ? 'selected' : ''}>${weekName(x)}</option>`).join('')}</select>${go(seasons[at - 1], '›', '다음 기간')}</div>${seasons.length < 2 ? '<p class="sub">다른 주 기록을 넣으면 여기서 기간을 바꿔 볼 수 있어요.</p>' : ''}`;
   };
+  /* 앞 요일과 뒤 요일을 겹치지 않게 나누는 경우만 만든다. 겹치면 같은 경기가 양쪽에 들어가 비교가 흐려진다 */
+  const pairsOf = (an, roles) => {
+    const { segs, snaps } = an, n = segs.length;
+    const part = (from, to) => (to - from === 1 ? segs[from] : S.combine(segs.slice(from, to), S.rangeLabel(from ? snaps[from - 1] : null, snaps[to - 1]), roles));
+    const make = (a, b, split) => ({ a, b, split, key: `${a.label} → ${b.label}` });
+    const out = segs.slice(1).map((_, i) => make(part(0, i + 1), part(i + 1, n), true));
+    if (n > 2) out.push(make(segs[0], segs[n - 1], false)); // 가장 약한 상대와 가장 강한 상대
+    return out;
+  };
   const viewReport = () => {
     const { team, season, roles } = src();
     if (!season) return `<section><h2>아직 저장한 기록이 없어요</h2><p class="sub">기록실 스크린샷을 올리면 여기에 요일별 성적이 나옵니다.</p><div class="row"><button class="btn pri" data-tab="add">기록 넣기</button><button class="btn" data-act="sample">샘플 리포트 보기</button></div></section>`;
     const an = S.analyze(season, roles), o = an.options;
     const pick = (label) => o.find((x) => x.label === label);
-    const a = pick(ui.a) || an.early || an.segs[0];
-    let b = ui.b === '-' ? null : pick(ui.b) || an.late;
-    if (b === a) b = null;
+    const pairs = pairsOf(an, roles), pr = pairs.find((q) => q.key === ui.a) || pairs.find((q) => q.a.pts === (an.early || {}).pts && q.a.games === (an.early || {}).games && q.split) || pairs[0];
+    const a = pr ? pr.a : an.segs[0], b = pr ? pr.b : null;
     const seg = pick(ui.seg) || (an.segs.length > 1 ? an.total : an.segs[0]);
     cur = { team, season, an, a, b, sample: !!ui.sample };
     const cmp = b ? S.compare(a, b) : [], hi = S.highlights(an.total, cmp), t = an.total;
     const cols = an.segs.length > 1 ? [...an.segs, t] : an.segs;
     const line = (n, get) => `<tr><td>${n}</td>${cols.map((c) => `<td class="${c === t ? 'sum' : ''}">${get(c)}</td>`).join('')}</tr>`;
-    const sel = (id, val, none) => `<select id="${id}" aria-label="비교 구간">${none ? '<option value="-">비교 안 함</option>' : ''}${o.map((x) => `<option ${x.label === val ? 'selected' : ''}>${x.label}</option>`).join('')}</select>`;
     const warns = [...new Set(an.segs.flatMap((s) => s.warn))];
     const seasons = Object.keys(db.seasons).sort().reverse();
     const pages = [['sum', '요약'], ['men', '선수별'], ['tab', '성적표'], ['team', '팀 분석']], many = an.segs.length > 1;
-    const pair = `<div class="row">${sel('selA', a.label)}<span>→</span>${sel('selB', b ? b.label : '-', true)}</div>`, none = '<p class="sub">비교할 뒤 구간을 골라 주세요.</p>';
+    const pair = pairs.length > 1 ? `<label class="pick">비교할 요일 <select id="selA">${pairs.map((q) => `<option value="${q.key}" ${q === pr ? 'selected' : ''}>${q.key}</option>`).join('')}</select></label>` : '';
     const tile = (n, v, x) => `<div><dt>${n}</dt><dd>${v}</dd>${x ? `<dd class="sub">${x}</dd>` : ''}</div>`;
     const body = {
-      sum: () => `${many ? `<section><div class="row end"><h2>강한 상대에게 누가 버텼나</h2>${pair}</div>${b ? toughHead(a, b) : none}<div><button class="link" data-page="men">선수마다 자세히 보기</button></div></section>` : `<div class="next"><b>아직은 약한 상대와 강한 상대의 성적이 섞여 있어요</b><p>${nextTip(an.snaps[0])}</p></div>${strength(t)}`}
+      sum: () => `${many ? `<section><div class="row end"><h2>강한 상대에게 누가 버텼나</h2>${pair}</div>${toughHead(a, b)}<div><button class="link" data-page="men">선수마다 자세히 보기</button></div></section>` : `<div class="next"><b>아직은 약한 상대와 강한 상대의 성적이 섞여 있어요</b><p>${nextTip(an.snaps[0])}</p></div>${strength(t)}`}
         ${warns.length ? `<details class="warnBox"><summary>숫자를 볼 때 알아 둘 점 ${warns.length}건</summary><ul>${warns.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></details>` : ''}`,
-      men: () => `${many ? `<section><div class="row end"><h2>상대가 강해졌을 때 선수별 변화</h2>${pair}</div>${b ? toughMore(a, b) : none}</section>` : ''}
+      men: () => `${many ? `<section><div class="row end"><h2>상대가 강해졌을 때 선수별 변화</h2>${pair}</div>${toughMore(a, b)}</section>` : ''}
         ${an.segs.length > 2 ? `<section><h2>선수별 요일 흐름</h2><p class="sub">흐린 숫자는 그 구간의 타석이나 이닝이 적은 기록이에요.</p>${flow('타자 OPS', an, 'bat', 'ops', S.r3, -1)}${flow('투수 ERA', an, 'pit', 'era', S.r2, 1)}</section>` : ''}
         ${watchView(t)}${rankView(t)}
-        ${many && hi.length ? `<section><h2>눈에 띄는 선수</h2><dl class="hi">${hi.map((h) => `<div><dt>${h.k}</dt><dd>${esc(h.name)}</dd><dd>${h.v}</dd></div>`).join('')}</dl><p class="sub">MVP와 피홈런 주의는 주 전체, 유지력과 하락폭은 위에서 고른 비교 구간 기준이에요. 표본이 부족한 선수는 뺐습니다.</p></section>` : ''}`,
+        ${many && hi.length ? `<section><h2>눈에 띄는 선수</h2><dl class="hi">${hi.map((h) => `<div><dt>${h.k}</dt><dd>${esc(h.name)}</dd><dd>${h.v}</dd></div>`).join('')}</dl><p class="sub">MVP와 피홈런 주의는 주 전체, 덜 떨어진 타자와 많이 떨어진 타자는 위에서 고른 비교 구간 기준이에요. 표본이 부족한 선수는 뺐습니다.</p></section>` : ''}`,
       tab: () => `<section><h2>팀 성적</h2><div class="scroll"><table><thead><tr><th>팀</th>${cols.map((c) => `<th>${c === t && many ? '주 전체' : c.label}</th>`).join('')}</tr></thead><tbody>
           ${cols.some((s) => num(s.start)) ? line('시작 점수', (s) => (s === t && cols.length > 1 ? '' : num(s.start) ? S.int(s.start) : '시즌 초반')) : ''}
           ${line('승-무-패', (s) => (num(s.games) ? `${s.w}-${s.d}-${s.l}` : '–'))}
@@ -500,7 +507,7 @@
         <p class="sub">${segLine(seg)}</p>
         <h3>타자</h3>${batTable(seg, roles)}<h3>선발</h3>${pitTable(seg, roles, true)}<h3>불펜</h3>${pitTable(seg, roles, false)}
         <p class="sub">등판은 팀 경기 대비 등판 비율, 이닝 비중은 팀 전체 이닝에서 차지하는 비율이에요.${seg.bat.some((p) => p.est) ? ' ≈는 누적 출루율로 역산한 추정치입니다.' : ''}</p></section>`,
-      team: () => `${many ? strength(t) : ''}${factView(t)}${many && b ? `<section><h2>${a.label} → ${b.label} 팀 변화</h2>${compareTeam(a, b)}${!an.weekend ? '<p class="sub">금요일과 토·일요일 기록이 모두 있으면 평일과 주말로도 나눠 볼 수 있어요.</p>' : ''}</section>` : ''}`,
+      team: () => `${many ? strength(t) : ''}${factView(t)}${many && b ? `<section><h2>${a.label} → ${b.label} 팀 변화</h2>${compareTeam(a, b)}</section>` : ''}`,
     };
     return `<div class="board">
         <div class="row end"><div><h2>${esc(team || '우리 구단')}</h2>
@@ -568,18 +575,26 @@
     const vals = rows.flatMap((r) => [r.a, r.b]), lo = Math.max(0, Math.min(...vals) - 0.08), hi = Math.max(...vals) + 0.05;
     const X = (v) => ((v - lo) / (hi - lo)) * 100;
     return `<div class="row end"><h3>타자 OPS (${b.label}에 잘 친 순)</h3><div class="legend"><span><i style="background:var(--a)"></i>${a.label}</span><span><i style="background:var(--b)"></i>${b.label}</span></div></div>
+      <p class="sub">오른쪽 %는 ${a.label} 성적을 ${b.label}에 얼마나 지켰는지예요. 100%면 그대로, 낮을수록 많이 떨어진 거예요.</p>
       <div class="dumb">${rows.map((r) => `<div class="r ${r.level === 'low' ? 'low' : ''}"><b>${esc(r.name)}</b><div class="t" tabindex="0" data-tip="${esc(r.name)}: ${a.label} ${S.r3(r.a)}, ${b.label} ${S.r3(r.b)}, 표본 ${S.LEVEL[r.level]}"><span class="bar" style="left:${Math.min(X(r.a), X(r.b))}%;width:${Math.abs(X(r.a) - X(r.b))}%"></span><span class="dot" style="left:${X(r.a)}%;background:var(--a)"></span><span class="dot" style="left:${X(r.b)}%;background:var(--b)"></span></div><span class="v">${r.est ? '≈' : ''}${S.r3(r.a)} → ${S.r3(r.b)}</span><span class="k">${num(r.keep) ? (r.keep * 100).toFixed(1) + '%' : '–'}</span></div>`).join('')}</div>`;
   };
+  /* 숫자만 늘어놓지 않고 "강한 상대에게 어땠는지"를 문장으로 적는다. 기준은 같은 구간의 우리 팀 평균이다 */
   const toughHead = (a, b) => {
-    const q = S.tough(a, b), at = (s) => (num(s.start) ? `${s.label}(${S.int(s.start)}점에서 시작)` : s.label);
+    const q = S.tough(a, b), [A, B] = q.easier ? [a.label, b.label] : ['약한 상대', '강한 상대'], T = [a.batTeam.ops, b.batTeam.ops, a.pitTeam.era, b.pitTeam.era];
     const best = (l, tag) => { const m = l.filter((r) => r.tag === tag); return tag === 'up' ? m.slice(0, 3) : m.slice(-3).reverse(); }; // 앞에서부터 잘한 순
-    const pick = (tag) => [...best(q.bat, tag).map((r) => [r.name, `OPS ${S.r3(r.a)} → ${S.r3(r.b)}`]), ...best(q.pit, tag).map((r) => [r.name, `ERA ${S.r2(r.a)} → ${S.r2(r.b)}`])];
-    const li = (l, none) => (l.length ? `<ul>${l.map(([n, v]) => `<li><b>${esc(n)}</b><span>${v}</span></li>`).join('')}</ul>` : `<p class="sub">${none}</p>`);
-    const early = [a, b].some((s) => s.level === 'low');
-    return `<p class="sub">${at(a)} → ${at(b)} 비교예요. ${num(q.keep) ? `팀 OPS는 앞 구간의 <b>${(q.keep * 100).toFixed(1)}%</b>였고, 선수마다 이보다 잘 버텼는지를 봤어요.` : ''}${q.easier ? ' <b>뒤 구간의 시작 점수가 더 낮아서, 이번에는 상대가 더 강했다고 보기 어려워요.</b>' : ''}</p>
-      ${early ? '<div class="note">경기 수가 적은 구간이 있어요. 결과가 우연히 튈 수 있으니 참고만 해 주세요.</div>' : ''}
-      <div class="gw duo"><div><h3 class="good">강팀에도 강한 선수</h3>${li(pick('up'), '아직 뚜렷한 선수가 없어요.')}</div><div><h3 class="bad">상대가 강해지면 떨어지는 선수</h3>${li(pick('down'), '팀보다 크게 떨어진 선수가 없어요.')}</div></div>
-`;
+    const bat = (r) => { const d = r.b - T[1]; return Math.abs(d) < 0.0005 ? '팀 평균만큼 쳤어요' : d > 0 ? `팀 평균보다 ${S.r3(d)} 높아요` : `팀 평균보다 ${S.r3(-d)} 낮아요`; };
+    const pit = (r) => { const d = r.b - T[3]; return Math.abs(d) < 0.005 ? '팀 평균만큼 막았어요' : `9이닝에 팀 평균보다 ${Math.abs(d).toFixed(2)}점 ${d < 0 ? '덜' : '더'} 줬어요`; };
+    const more = (r, kind) => (kind === 'bat' ? r.b >= T[1] : r.b <= T[3]) ? ', 하지만 팀보다 훨씬 크게 나빠졌어요' : '';
+    const list = (tag) => [['bat', '타자 OPS', '높을수록 좋아요', S.r3, bat], ['pit', '투수 ERA', '낮을수록 좋아요', S.r2, pit]].map(([kind, n, how, f, say]) => {
+      const l = best(q[kind], tag);
+      return l.length ? `<h4>${n} <small>${how}</small></h4><ul>${l.map((r) => `<li><b>${esc(r.name)}</b><span class="ab">${A} ${f(r.a)} → ${B} <strong>${f(r.b)}</strong></span><span>${say(r)}${tag === 'down' ? more(r, kind) : ''}</span></li>`).join('')}</ul>` : '';
+    }).join('');
+    const span = (s, from) => `${s.label}${num(s.start) ? `, ${S.int(s.start)}점에서 시작` : from ? ', 시즌 초반' : ''}`;
+    const row = (n, x, y, f) => (num(x) && num(y) ? `<tr><td>${n}</td><td>${f(x)}</td><td>${f(y)}</td></tr>` : '');
+    return `${q.easier ? '<div class="note"><b>뒤 구간의 시작 점수가 더 낮아요.</b> 이번에는 뒤에 만난 상대가 더 강했다고 보기 어려워요.</div>' : '<p class="sub">점수가 오를수록 강한 상대를 만나요. 그래서 점수가 낮았던 앞 요일은 <b>약한 상대</b>, 높아진 뒤 요일은 <b>강한 상대</b>로 봤어요.</p>'}
+      <div class="scroll"><table class="vs"><thead><tr><th>우리 팀 평균</th><th>${A}<br><small>${span(a, !num(a.start))}</small></th><th>${B}<br><small>${span(b)}</small></th></tr></thead><tbody>${row('OPS', T[0], T[1], S.r3)}${row('ERA', T[2], T[3], S.r2)}</tbody></table></div>
+      ${[a, b].some((s) => s.level === 'low') ? '<div class="note">경기 수가 적은 구간이 있어요. 결과가 우연히 튈 수 있으니 참고만 해 주세요.</div>' : ''}
+      <div class="gw vsl"><div><h3 class="good">${q.easier ? '뒤 구간에도 잘한 선수' : '강한 상대에게도 잘한 선수'}</h3>${list('up') || '<p class="sub">아직 뚜렷한 선수가 없어요.</p>'}</div><div><h3 class="bad">${q.easier ? '뒤 구간에 나빠진 선수' : '강한 상대에게 약했던 선수'}</h3>${list('down') || '<p class="sub">팀보다 크게 나빠진 선수가 없어요.</p>'}</div></div>`;
   };
   const toughMore = (a, b) => {
     const q = S.tough(a, b);
@@ -710,7 +725,7 @@
     if (t.id === 'importF') return t.files[0] && importFile(t.files[0]);
     if (t.id === 'seasonSel') { ui.season = t.value; ui.a = ui.b = ui.seg = null; return render(); }
     const y = scrollY;
-    if (t.id === 'selA' || t.id === 'selB') { ui[{ selA: 'a', selB: 'b' }[t.id]] = t.value; render(); return scrollTo(0, y); }
+    if (t.id === 'selA') { ui.a = t.value; render(); return scrollTo(0, y); }
     if (d.shot !== undefined && t.value) {
       const [id, i] = d.shot.split(':'), s = ui.sets.find((q) => q.id === id).shots[+i];
       s.state = 'wait'; ui.busy = true; render(); await readShot(s, t.value, 0); ui.busy = false;

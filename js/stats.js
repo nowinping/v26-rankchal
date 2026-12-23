@@ -319,8 +319,8 @@
     if (rp) out.push({ k: '불펜 MVP', name: rp.name, v: `ERA ${S.r2(rp.era)}` });
     const ok = (cmp || []).filter((r) => r.level !== 'low' && num(r.keep));
     if (ok.length > 1) {
-      out.push({ k: '유지력 1위', name: ok[0].name, v: `유지율 ${(ok[0].keep * 100).toFixed(1)}%` });
-      out.push({ k: '하락폭 1위', name: ok[ok.length - 1].name, v: `유지율 ${(ok[ok.length - 1].keep * 100).toFixed(1)}%` });
+      out.push({ k: '가장 덜 떨어진 타자', name: ok[0].name, v: `앞 성적의 ${(ok[0].keep * 100).toFixed(1)}%` });
+      out.push({ k: '가장 많이 떨어진 타자', name: ok[ok.length - 1].name, v: `앞 성적의 ${(ok[ok.length - 1].keep * 100).toFixed(1)}%` });
     }
     const hr = best(seg.pit, 'hr9', -1);
     if (hr && hr.hr9 > 0) out.push({ k: '피홈런 주의', name: hr.name, v: `HR/9 ${S.r2(hr.hr9)}` });
