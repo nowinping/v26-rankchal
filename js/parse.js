@@ -203,6 +203,10 @@
   };
 
   /* ---------- 로비 ---------- */
+  P.total = (words) => {
+    const m = P.lines(words).map((l) => l.words.map((w) => w.text).join('')).join('\n').match(/통합랭킹[^\d\n]{0,6}(\d[\d,.]*)위/);
+    return m ? +m[1].replace(/\D/g, '') : null;
+  };
   P.lobby = (words) => {
     const flat = P.lines(words).map((l) => l.words.map((w) => w.text).join('')).join('\n');
     const n = (m) => (m ? +m[1].replace(/\D/g, '') : null);
@@ -212,7 +216,7 @@
       w: +rec[1], d: rec[2] ? +rec[2] : 0, l: +rec[3],
       pts: n(flat.match(/포인트[^\d\n]{0,4}(\d[\d,.]*)/)),
       rank: n(flat.match(/(\d[\d,.]*)위[^\d\n]*포인트/) || flat.match(/포인트[^\n]*\n\D{0,4}(\d[\d,.]*)위/)),
-      total: n(flat.match(/통합랭킹[^\d\n]{0,6}(\d[\d,.]*)위/)),
+      total: P.total(words),
     };
     const pct = flat.match(/\((\d{1,3}\.\d)%\)/); // 게임이 보여 주는 승률로 승패를 검산한다
     if (pct && out.w + out.l > 0 && Math.abs((out.w / (out.w + out.l)) * 100 - +pct[1]) > 0.11) out.warn = true;

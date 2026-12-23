@@ -81,10 +81,54 @@
     const words = wordsOf(await ocr(img, '11'));
     const table = forcedId === 'L' ? null : await O.table(img, words, forcedId ? RC.screenById(forcedId) : null, ocr);
     if (table) return { type: 'table', table };
-    const lobby = forcedId && forcedId !== 'L' ? null : RC.parse.lobby(words);
+    const lobby = forcedId && forcedId !== 'L' ? null : await O.lobby(img, words, ocr);
     return lobby ? { type: 'lobby', lobby } : { type: 'unknown' };
   };
 
+  /* 로비. 작은 휴대폰 사진에서는 "158승 1무"가 "1585"로 뭉개지므로, '시즌 전적' 글자를 기준으로 그 자리만 키워 다시 읽는다 */
+  O.lobby = async (img, words, ocr) => {
+    const P = RC.parse, first = P.lobby(words), mid = (w) => (w.y0 + w.y1) / 2;
+    const flat = words.map((w) => w.text).join('');
+    const a = words.find((w) => /^(시즌)?전적$/.test(w.text)), b = words.find((w) => /포인트$/.test(w.text));
+    let u, x, y; // u: '전적' 두 글자의 너비, x: 오른쪽 끝, y: 줄 중심
+    if (b) { u = ((b.x1 - b.x0) / b.text.length) * 2; x = b.x1 - u * 1.35; y = mid(b) + u * 3.2; }
+    if (a) { u = u || ((a.x1 - a.x0) / a.text.length) * 2; x = a.x1; y = mid(a); }
+    if (!u) return first;
+    const see = async (x0, x1, y0, y1, h, psm) => {
+      const c = crop(img, { x0: x + u * x0, x1: x + u * x1, y0: y + u * y0, y1: y + u * y1 }, h);
+      return c ? (await ocr(c.c, psm)).text.replace(/[ \t]/g, '') : '';
+    };
+    const recs = first ? [first] : [], pcts = [];
+    const pctOf = (t) => { const m = t.match(/(\d{1,3}\.\d)%/); if (m) pcts.push(+m[1]); };
+    pctOf(flat);
+    const fits = (r) => r.w + r.l > 0 && pcts.some((q) => Math.abs((r.w / (r.w + r.l)) * 100 - q) <= 0.11);
+    // 승률에는 무승부가 안 들어가므로, 승률이 맞고 같은 값이 두 번 나와야 믿는다
+    const twice = () => recs.find((r, i) => fits(r) && recs.some((q, j) => j > i && q.w === r.w && q.d === r.d && q.l === r.l));
+    for (const h of [150, 210, 110, 280, 180]) {
+      if (twice()) break;
+      const t = await see(0.8, 7.6, -0.95, 0.9, h, '6');
+      pctOf(t);
+      const m = t.match(/(\d{1,4})승\D{0,2}(?:(\d{1,4})무\D{0,2})?(\d{1,4})패/);
+      if (m) recs.push({ w: +m[1], d: m[2] ? +m[2] : 0, l: +m[3] });
+    }
+    if (!recs.length) return null;
+    const good = twice(), rec = good || recs.find(fits) || recs[0];
+    const vote = (list) => { const n = new Map(); list.filter((v) => v !== null).forEach((v) => n.set(v, (n.get(v) || 0) + 1)); return [...n].sort((p, q) => q[1] - p[1]).map((e) => e[0])[0]; };
+    const num = (t, re) => { const m = t.match(re); return m ? +m[1].replace(/\D/g, '') : null; };
+    const seen = [], pts = [];
+    const near = words.filter((w) => mid(w) > y - u * 2.8 && mid(w) < y - u * 1.5 && w.x0 > x - u * 2.9 && w.x1 < x + u * 0.9).sort((p, q) => p.x0 - q.x0).map((w) => w.text).join('');
+    const ranks = [num(near, /^\D{0,2}(\d[\d,.]*)/)];
+    for (const h of [70, 110]) {
+      const t = await see(-2.7, 0.9, -2.8, -1.5, h, '7'); seen.push(t);
+      ranks.push(num(t, /^\D{0,2}(\d[\d,.]*)/));
+      pts.push(num(await see(1.5, 7.6, -3.7, -1.35, h, '7'), /(\d[\d,.]*\d)/));
+    }
+    const all = [...ranks, first ? first.rank : null], short = all.map((r) => (r && all.includes(Math.floor(r / 10)) ? Math.floor(r / 10) : r)); // 뒤의 '위'가 9 같은 숫자로 읽힌 경우
+    const out = { w: rec.w, d: rec.d, l: rec.l, pts: vote([...pts, first ? first.pts : null]) ?? null, rank: vote(short) ?? null, total: first ? first.total : P.total(words) };
+    if (!good) out.warn = true;
+    O.debugLobby = { near, seen, recs, pcts, ranks, pts, first };
+    return out;
+  };
   const CHARS = { int: '0123456789', r3: '0123456789.', r2: '0123456789.', pct: '0123456789.%', ip: '0123456789/' };
   O.table = async (img, words, forced, ocr) => {
     const P = RC.parse, G = RC.glyph, g = P.grid(words);

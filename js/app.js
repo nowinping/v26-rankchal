@@ -12,7 +12,7 @@
     try { localStorage.setItem(KEY, JSON.stringify(db)); return true; } catch (e) { toast('저장 공간이 부족하거나 막혀 있어요. 보관함에서 백업 파일을 받아 두세요.'); return false; }
   };
 
-  const ui = { tab: 'add', season: null, sample: null, a: null, b: null, seg: null, draft: null, shots: [], busy: false };
+  const ui = { tab: 'add', season: null, sample: null, a: null, b: null, seg: null, draft: null, date: null, shots: [], busy: false };
   const src = () => ui.sample || { team: db.team, season: db.seasons[ui.season], roles: db.roles };
   const latest = () => Object.keys(db.seasons).sort().pop() || null;
   ui.season = latest();
@@ -31,6 +31,25 @@
   };
   const go = (tab) => { ui.tab = tab; render(); scrollTo(0, 0); };
 
+  /* ---------- 요일 고르기 ---------- */
+  // 사진이 찍힌 시각으로 짐작한다. 새벽 5시 전이면 전날, 월요일은 시즌이 열리는 8시 전이면 일요일로 본다
+  const guessDate = (useShots) => {
+    const d = new Date(useShots && ui.shots.length ? Math.max(...ui.shots.map((s) => s.file.lastModified)) : Date.now());
+    if (d.getHours() < (d.getDay() === 1 ? 8 : 5)) d.setDate(d.getDate() - 1);
+    return S.toIso(d);
+  };
+  const addDays = (iso, n) => { const [y, m, d] = iso.split('-').map(Number); return S.toIso(new Date(y, m - 1, d + n)); };
+  const md = (iso) => iso.slice(5).split('-').map(Number).join('/');
+  const dayPick = (date, id) => {
+    const today = S.toIso(new Date()), mon = S.seasonOf(date), prev = prevSnap(date, id);
+    const saved = new Set(((db.seasons[mon] || {}).snaps || []).filter((x) => x.id !== id).map((x) => x.date));
+    const range = S.rangeLabel(prev, { date }), from = prev ? S.dayIndex(prev.date) + 1 : 0, many = S.dayIndex(date) > from;
+    return `<div class="dayBox" role="group" aria-label="며칠 경기까지 들어 있는 기록인지">
+      <div class="row end"><h3>어느 요일 경기까지 들어 있나요?</h3><div class="row"><button class="link" data-week="-7">지난주</button>${addDays(mon, 7) <= today ? '<button class="link" data-week="7">다음 주</button>' : ''}</div></div>
+      <div class="days">${RC.DAYS.map((n, i) => { const iso = addDays(mon, i); return `<button data-day="${iso}" aria-pressed="${iso === date}" ${iso > today ? 'disabled' : ''}><b>${n}</b><span>${iso === today ? '오늘' : md(iso)}</span>${saved.has(iso) ? '<em>저장됨</em>' : ''}</button>`; }).join('')}</div>
+      <p class="sub"><b>${range}요일 성적</b>으로 계산해요. ${prev ? `${RC.DAYS[S.dayIndex(prev.date)]}요일까지의 지난 기록을 뺍니다.` : '이번 시즌에 이보다 앞선 기록이 없어서 월요일부터 전부 들어가요.'}${many ? ' 이 안에서 하루씩 나눌 수는 없어요.' : ''} 그날 경기를 하기 전에 찍었다면 전날을 골라 주세요.</p></div>`;
+  };
+
   /* ---------- 기록 넣기 ---------- */
   const viewAdd = () => {
     if (ui.draft) return viewDraft();
@@ -41,6 +60,7 @@
     return `<section>
       <h2>기록실 스크린샷을 한꺼번에 올려 주세요</h2>
       <p class="sub">순서는 상관없어요. 어떤 화면인지 자동으로 구분하고, 지난 기록과의 차이로 구간 성적을 계산합니다. 화·금·일 세 번이면 초반·중반·주말이 나뉘어요.</p>
+      ${dayPick(ui.date || guessDate(true))}
       <label class="drop" id="drop"><input type="file" id="files" accept="image/*" multiple ${ui.busy ? 'disabled' : ''}>
         <b>${ui.busy ? `읽는 중… ${read}/${ui.shots.length}장` : ui.shots.length ? '사진 더 추가하기' : '사진 고르기'}</b>
         <span class="sub">${ui.busy ? '처음 한 번은 인식 엔진을 내려받느라 조금 더 걸려요' : '사진은 이 기기 안에서만 읽고, 저장하거나 전송하지 않아요'}</span></label>
@@ -59,7 +79,7 @@
   };
   const shotRow = (s, i) => {
     const opts = `<option value="">자동 인식</option>` + RC.SCREENS.map((x) => `<option value="${x.id}" ${s.forced === x.id ? 'selected' : ''}>${x.kind === 'lobby' ? '로비' : (x.kind === 'bat' ? '타격 ' : '투구 ') + RC.FIELDS[x.kind][x.fields[0]].name + '~'}</option>`).join('');
-    const msg = s.state === 'wait' ? '기다리는 중' : s.state === 'err' ? `<span class="bad">${esc(s.err)}</span>` : !s.res ? '읽지 않고 건너뛰었어요. 기록실 화면이 맞다면 오른쪽에서 첫 번째 열을 골라 주세요.' : s.res.type === 'lobby' ? `로비: ${s.res.lobby.w}승 ${s.res.lobby.d}무 ${s.res.lobby.l}패` : `${s.res.table.kind === 'bat' ? '타자' : '투수'} ${s.res.table.rows.length}명: ${s.res.table.fields.map((k) => RC.FIELDS[s.res.table.kind][k].name).join('·')}`;
+    const msg = s.state === 'wait' ? '기다리는 중' : s.state === 'err' ? `<span class="bad">${esc(s.err)}</span>` : !s.res ? '읽지 않고 건너뛰었어요. 로비나 기록실 화면이 맞다면 오른쪽에서 골라 주세요.' : s.res.type === 'lobby' ? `로비: ${s.res.lobby.w}승 ${s.res.lobby.d}무 ${s.res.lobby.l}패` : `${s.res.table.kind === 'bat' ? '타자' : '투수'} ${s.res.table.rows.length}명: ${s.res.table.fields.map((k) => RC.FIELDS[s.res.table.kind][k].name).join('·')}`;
     return `<div class="shot"><img src="${s.url}" alt=""><div>${msg}<div class="nm">${esc(s.file.name)}</div></div>${s.state === 'done' && !s.res ? `<select data-shot="${i}" aria-label="${esc(s.file.name)} 화면 종류" ${ui.busy ? 'disabled' : ''}>${opts}</select>` : ''}</div>`;
   };
 
@@ -91,9 +111,7 @@
   const allNames = (kind) => [...new Set(Object.values(db.seasons).flatMap((s) => s.snaps.flatMap((n) => (n[kind] || []).map((p) => p.name))))];
 
   const makeDraft = (empty) => {
-    // 사진이 찍힌 날짜를 기본값으로. 새벽 5시 전이면 전날 기록으로 본다
-    const t = ui.shots.length && !empty ? Math.max(...ui.shots.map((s) => s.file.lastModified)) : Date.now();
-    const date = S.toIso(new Date(t - 5 * 3600e3));
+    const date = ui.date || guessDate(!empty);
     const tables = ui.shots.filter((s) => s.res && s.res.type === 'table').map((s) => s.res.table);
     const m = RC.parse.merge(tables, { bat: allNames('bat'), pit: allNames('pit') });
     const lob = ui.shots.find((s) => s.res && s.res.type === 'lobby');
@@ -157,7 +175,7 @@
     }
     const anon = [...d.bat, ...d.pit].filter((p) => p.name.startsWith('이름 확인')).length;
     if (anon) li.push(`이름을 못 읽은 선수가 ${anon}명 있어요. 이름 칸에 한 번만 적어 두면 다음부터는 알아서 찾습니다.`);
-    if (d.lobby.warn) li.push('로비의 승무패가 승률과 맞지 않아요. 승·무·패 숫자를 봐 주세요.');
+    if (d.lobby.warn) li.push('로비의 승무패를 승률로 확인하지 못했어요. 승·무·패 숫자를 봐 주세요.');
     return [...new Set(li)];
   };
   const issueList = () => {
@@ -174,17 +192,15 @@
     return li.length ? `<div class="note"><b>확인할 곳 ${li.length}건</b><ul>${li.slice(0, 12).map((x) => `<li>${x}</li>`).join('')}${li.length > 12 ? `<li>외 ${li.length - 12}건</li>` : ''}</ul></div>` : `<p class="sub">구단 합계와 화면끼리의 숫자를 맞춰 봤고 어긋난 곳이 없어요.</p>`;
   };
   const viewDraft = () => {
-    const d = ui.draft, prev = prevSnap(d.date, d.id);
+    const d = ui.draft;
     const lf = (k, n) => `<label class="f">${n}<input type="number" min="0" inputmode="numeric" data-lobby="${k}" value="${num(d.lobby[k]) ? d.lobby[k] : ''}" style="width:96px"></label>`;
-    const day = RC.DAYS[S.dayIndex(d.date)];
     return `<section>
       <h2>읽은 숫자를 확인해 주세요</h2>
+      ${dayPick(d.date, d.id)}
       <div class="row">
-        <label class="f">기록한 날<input type="date" id="dDate" value="${d.date}"></label>
         <label class="f">구단명<input type="text" id="dTeam" value="${esc(db.team)}" maxlength="24" style="width:170px"></label>
         ${lf('w', '승')}${lf('d', '무')}${lf('l', '패')}${lf('pts', '챌린지 포인트')}${lf('rank', '포인트 순위')}${lf('total', '통합 랭킹')}
       </div>
-      <p class="sub" id="dRange">${day}요일까지의 누적 기록이에요. ${prev ? `지난 기록(${RC.DAYS[S.dayIndex(prev.date)]}요일)을 빼서 ${S.rangeLabel(prev, d)} 성적을 계산합니다.` : `이번 시즌 첫 기록이라 ${S.rangeLabel(null, d)} 성적으로 계산합니다.`} 자정이 지나 찍었다면 날짜를 전날로 바꿔 주세요.</p>
       <div id="iss">${issueList()}</div>
     </section>
     ${['bat', 'pit'].map((k) => `<section><div class="row end"><h3>${k === 'bat' ? '타자' : '투수'} ${d[k].length}명</h3><button class="link" data-addrow="${k}">선수 추가</button></div>${d[k].length ? editTable(k) : '<p class="sub">읽은 기록이 없어요.</p>'}</section>`).join('')}
@@ -209,7 +225,7 @@
     s.snaps.push({ ...d, bat: d.bat.map(clean), pit: d.pit.map(clean) });
     for (const q of Object.values(db.seasons)) if (!q.snaps.length) delete db.seasons[q.id];
     if (save()) toast('저장했어요.');
-    ui.draft = null; clearShots(); ui.season = sid; ui.a = ui.b = ui.seg = null; go('report');
+    ui.draft = null; ui.date = null; clearShots(); ui.season = sid; ui.a = ui.b = ui.seg = null; go('report');
   };
 
   /* ---------- 리포트 ---------- */
@@ -352,7 +368,7 @@
     review: () => { makeDraft(false); go('add'); },
     manual: () => { ui.sample = null; clearShots(); makeDraft(true); go('add'); },
     clearShots: () => { clearShots(); render(); },
-    saveDraft, backDraft: () => { ui.draft = null; go('add'); },
+    saveDraft, backDraft: () => { ui.date = ui.shots.length ? ui.draft.date : null; ui.draft = null; go('add'); },
     sample: () => { ui.sample = RC.sample(); ui.a = ui.b = ui.seg = null; go('report'); },
     endSample: () => { ui.sample = null; ui.a = ui.b = ui.seg = null; go(ui.season ? 'report' : 'add'); },
     share: () => share().catch(() => toast('이미지를 만들지 못했어요. 다시 눌러 주세요.')),
@@ -369,6 +385,15 @@
     if (d.tab) return go(d.tab);
     if (d.act) return ACT[d.act]();
     if (d.mode) { db.mode = +d.mode; save(); return render(); }
+    if (d.day || d.week) {
+      const was = ui.draft ? ui.draft.date : ui.date || guessDate(true), today = S.toIso(new Date());
+      let to = d.day || addDays(was, +d.week);
+      if (to > today) to = today;
+      if (ui.draft) ui.draft.date = to; else ui.date = to;
+      render();
+      const el = $(d.day ? `[data-day="${to}"]` : `[data-week="${d.week}"]`); if (el) el.focus({ preventScroll: true });
+      return;
+    }
     if (d.addrow) { ui.draft[d.addrow].push({ name: '' }); return render(); }
     if (d.del) { const [k, i] = d.del.split(':'); ui.draft[k].splice(+i, 1); return render(); }
     if (d.edit) { ui.sample = null; clearShots(); ui.draft = JSON.parse(JSON.stringify(find(d.edit))); return go('add'); }
@@ -394,7 +419,6 @@
       return;
     }
     if (!ui.draft) return;
-    if (t.id === 'dDate') { if (t.value) { ui.draft.date = t.value; render(); } return; }
     if (t.id === 'dTeam') { db.team = t.value.trim(); return void save(); }
     if (d.lobby) { ui.draft.lobby[d.lobby] = t.value === '' ? null : Math.max(0, Math.round(+t.value)); delete ui.draft.lobby.warn; $('#iss').innerHTML = issueList(); return; }
     if (d.f) {
