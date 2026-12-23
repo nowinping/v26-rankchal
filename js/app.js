@@ -59,7 +59,7 @@
     const read = ui.shots.filter((s) => s.state !== 'wait').length;
     return `<section>
       <h2>기록실 스크린샷을 한꺼번에 올려 주세요</h2>
-      <p class="sub">순서는 상관없어요. 어떤 화면인지 자동으로 구분하고, 지난 기록과의 차이로 구간 성적을 계산합니다. 화·금·일 세 번이면 초반·중반·주말이 나뉘어요.</p>
+      <p class="sub">랭킹 챌린지는 전날 점수로 상대가 잡혀서 뒤로 갈수록 강한 팀을 만나요. 기록을 나눠 넣으면 <b>상대가 강해졌을 때 누가 버티는지</b> 알려 드려요. 매일 한 번이면 가장 정확하고, 화·금·일 세 번도 좋아요.</p>
       ${dayPick(ui.date || guessDate(true))}
       <label class="drop" id="drop"><input type="file" id="files" accept="image/*" multiple ${ui.busy ? 'disabled' : ''}>
         <b>${ui.busy ? `읽는 중… ${read}/${ui.shots.length}장` : ui.shots.length ? '사진 더 추가하기' : '사진 고르기'}</b>
@@ -117,7 +117,7 @@
     const lob = ui.shots.find((s) => s.res && s.res.type === 'lobby');
     const d = { id: `s${Date.now()}`, date, lobby: lob ? { ...lob.res.lobby } : { w: null, d: null, l: null, pts: null, rank: null, total: null }, bat: m.bat, pit: m.pit, team: m.team };
     const before = prevSnap(date);
-    if (before && !empty) for (const k of ['bat', 'pit']) RC.parse.relink(d[k], before[k] || []);
+    for (const k of ['bat', 'pit']) { if (before && !empty) RC.parse.relink(d[k], before[k] || []); d[k].forEach((p) => (p._was = p._was || p.name)); }
     if (empty) {
       const p = prevSnap(date);
       d.bat = p ? p.bat.map((x) => ({ name: x.name })) : Array.from({ length: 9 }, () => ({ name: '' }));
@@ -168,7 +168,7 @@
         if (diff) gap.push([k, diff]); else d[kind].forEach((p) => p._low && delete p._low[k]);
       }
       const txt = (q) => q.map(([k, v]) => `${RC.FIELDS[kind][k].name} ${k === 'ip' ? S.fmtIp(Math.abs(v)) : Math.abs(v)}`).join(', ');
-      if (kind === 'pit' && gap.length > 1 && gap.every((q) => q[1] > 0)) li.push(`투수 기록이 구단 합계보다 적어요(${txt(gap)}). <b>표 아래에 잘리거나 가려진 투수가 있어요.</b> 아래로 내려서 찍은 사진을 추가하면 자동으로 합쳐집니다.`);
+      if (kind === 'pit' && (gap.length > 1 || d.pit.length >= 10) && gap.length && gap.every((q) => q[1] > 0)) li.push(`투수 기록이 구단 합계보다 적어요(${txt(gap)}). <b>표 아래에 잘리거나 가려진 투수가 있어요.</b> 아래로 내려서 찍은 사진을 추가하면 자동으로 합쳐집니다.`);
       else if (gap.length) li.push(`${kind === 'bat' ? '타자' : '투수'} 합이 구단 합계와 달라요: ${txt(gap)} 차이. 이 열에 잘못 읽힌 숫자가 있어요.`);
       const L = d.lobby;
       if (num(T.g) && [L.w, L.d, L.l].every(num) && T.g !== L.w + L.d + L.l) li.push(`기록실 경기 수(${T.g})와 로비 승무패 합(${L.w + L.d + L.l})이 달라요. 같은 시점에 찍은 사진인지 봐 주세요.`);
@@ -183,7 +183,7 @@
     for (const kind of ['bat', 'pit']) issues(kind).forEach((x, i) => x.forEach((q) => li.push(`<b>${esc(d[kind][i].name || '이름 없음')}</b> ${esc(q.msg)}`)));
     const prev = prevSnap(d.date, d.id);
     if (prev) for (const kind of ['bat', 'pit']) {
-      const names = new Set(d[kind].map((p) => p.name));
+      const names = new Set(d[kind].flatMap((p) => [p.name, p._was]));
       const gone = (prev[kind] || []).filter((p) => !names.has(p.name)).map((p) => esc(p.name));
       if (gone.length) li.push(`지난 기록에 있던 <b>${gone.join(', ')}</b> 선수가 없어요. 이름이 잘못 읽혔는지 확인해 주세요.`);
     }
@@ -219,7 +219,17 @@
     const s = (db.seasons[sid] = db.seasons[sid] || { id: sid, snaps: [] });
     const same = s.snaps.find((x) => x.date === d.date && x.id !== d.id);
     if (same && !confirm(`${d.date} 기록이 이미 있어요. 새 기록으로 바꿀까요?`)) return;
-    const clean = (p) => { const { _low, ...r } = p; return { ...r, name: p.name.trim() }; };
+    // 이름을 고치면 같은 이름으로 저장한 다른 날 기록과 보직도 함께 바꾼다. 그래야 날짜끼리 이어진다
+    for (const k of ['bat', 'pit']) for (const p of d[k]) {
+      const was = p._was, now = p.name.trim();
+      if (!was || was === now) continue;
+      for (const q of Object.values(db.seasons)) if (q.id === sid || !was.startsWith('이름 확인')) for (const n of q.snaps) {
+        const hit = n.id !== d.id && (n[k] || []).find((x) => x.name === was);
+        if (hit && !n[k].some((x) => x.name === now)) hit.name = now;
+      }
+      if (db.roles[was] && !db.roles[now]) { db.roles[now] = db.roles[was]; delete db.roles[was]; }
+    }
+    const clean = (p) => { const { _low, _was, ...r } = p; return { ...r, name: p.name.trim() }; };
     // 날짜를 바꿔 다른 시즌으로 옮긴 경우까지 고려해 같은 기록은 모두 걷어 낸다
     for (const q of Object.values(db.seasons)) q.snaps = q.snaps.filter((x) => x.id !== d.id && !(q.id === sid && x.date === d.date));
     s.snaps.push({ ...d, bat: d.bat.map(clean), pit: d.pit.map(clean) });
@@ -242,8 +252,8 @@
     if (!season) return `<section><h2>아직 저장한 기록이 없어요</h2><p class="sub">기록실 스크린샷을 올리면 여기에 요일별 성적이 나옵니다.</p><div class="row"><button class="btn pri" data-tab="add">기록 넣기</button><button class="btn" data-act="sample">샘플 리포트 보기</button></div></section>`;
     const an = S.analyze(season, roles), o = an.options;
     const pick = (label) => o.find((x) => x.label === label);
-    const a = pick(ui.a) || an.weekend && an.weekday || an.segs[0];
-    let b = ui.b === '-' ? null : pick(ui.b) || an.weekend || (an.segs.length > 1 ? an.segs[an.segs.length - 1] : null);
+    const a = pick(ui.a) || an.early || an.segs[0];
+    let b = ui.b === '-' ? null : pick(ui.b) || an.late;
     if (b === a) b = null;
     const seg = pick(ui.seg) || (an.segs.length > 1 ? an.total : an.segs[0]);
     cur = { team, season, an, a, b, sample: !!ui.sample };
@@ -259,6 +269,7 @@
           <button class="btn" data-act="share">공유 이미지 만들기</button></div>
         <p class="rec">${num(t.games) ? `${t.games}경기 ${t.w}승 ${t.d}무 ${t.l}패, 승률 ${S.pc(t.winp)}` : '승무패를 넣으면 경기당 기록까지 나와요'}</p>
         <div class="scroll"><table><thead><tr><th>팀 성적</th>${cols.map((c) => `<th>${c.label}</th>`).join('')}</tr></thead><tbody>
+          ${cols.some((s) => num(s.start)) ? line('시작 점수', (s) => (s === t && cols.length > 1 ? '' : num(s.start) ? S.int(s.start) : '시즌 초반')) : ''}
           ${line('승-무-패', (s) => (num(s.games) ? `${s.w}-${s.d}-${s.l}` : '–'))}
           ${line('OPS', (s) => est(s.batTeam, S.r3(s.batTeam.ops)))}
           ${line('경기당 득점', (s) => S.r2(s.rg))}
@@ -267,21 +278,58 @@
           ${line('WHIP', (s) => S.r2(s.pitTeam.whip))}
           ${line('포인트 순위', (s) => (num(s.rank) ? `${S.int(s.rank)}위` : '–'))}
           ${cols.every((s) => !num(s.total)) ? '' : line('통합 랭킹', (s) => (num(s.total) ? `${S.int(s.total)}위` : '–'))}
-          ${line('챌린지 포인트', (s) => S.int(s.pts))}
+          ${line('끝난 점수', (s) => S.int(s.pts))}
         </tbody></table></div></div>
       <div id="shareOut" hidden></div>
       ${warns.length ? `<div class="note"><b>숫자를 볼 때 알아 둘 점</b><ul>${warns.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>` : ''}
-      ${an.segs.length > 1 ? `<section><h2>구간별 흐름</h2><div class="lcs">${lineChart('팀 OPS', an.segs, (s) => s.batTeam.ops, S.r3)}${lineChart('팀 ERA (낮을수록 좋음)', an.segs, (s) => s.pitTeam.era, S.r2)}</div></section>` : ''}
-      <section><div class="row end"><h2>누가 잘 버텼나</h2>${o.length > 1 ? `<div class="row">${sel('selA', a.label)}<span>→</span>${sel('selB', b ? b.label : '-', true)}</div>` : ''}</div>
-        ${b ? dumbbell(cmp, a, b) + compareTeam(a, b) : `<p class="sub">다른 요일 기록을 하나 더 넣으면 선수별 OPS 유지율이 나와요.</p>`}
-        ${!an.weekend ? '<p class="sub">금요일과 토·일요일 기록이 모두 있어야 평일과 주말을 정확히 나눌 수 있어요.</p>' : ''}
-        <p class="sub">요일이 상대 난도를 뜻하지는 않아요. 위 표의 순위와 포인트를 함께 봐 주세요.</p></section>
-      ${hi.length ? `<section><h2>눈에 띄는 선수</h2><dl class="hi">${hi.map((h) => `<div><dt>${h.k}</dt><dd>${esc(h.name)}</dd><dd>${h.v}</dd></div>`).join('')}</dl><p class="sub">MVP와 피홈런 주의는 시즌 전체, 유지력은 위에서 고른 비교 구간 기준이에요. 표본이 부족한 선수는 뺐습니다.</p></section>` : ''}
-      <section><div class="row end"><h2>선수 성적표</h2>${o.length > 1 ? sel('selSeg', seg.label) : ''}</div>
+      ${an.segs.length > 1 ? `<section><div class="row end"><h2>강한 상대에게 누가 버텼나</h2><div class="row">${sel('selA', a.label)}<span>→</span>${sel('selB', b ? b.label : '-', true)}</div></div>
+        ${b ? toughView(a, b) : '<p class="sub">비교할 뒤 구간을 골라 주세요.</p>'}</section>` : `<div class="next"><b>아직은 약한 상대와 강한 상대의 성적이 섞여 있어요</b><p>${nextTip(an.snaps[0])}</p></div>`}
+      <section id="cards"><h2>${o.length > 1 ? '주 전체와 요일별 성적표' : `${seg.label}요일 성적표`}</h2>
+        ${o.length > 1 ? `<div class="segs" role="group" aria-label="성적표 구간">${[an.total, ...o.filter((x) => x !== an.total)].map((x) => `<button data-seg="${x.label}" aria-pressed="${x === seg}">${x === an.total ? '주 전체' : x.label}</button>`).join('')}</div>` : ''}
+        <p class="sub">${segLine(seg)}</p>
         <h3>타자</h3>${batTable(seg, roles)}<h3>선발</h3>${pitTable(seg, roles, true)}<h3>불펜</h3>${pitTable(seg, roles, false)}
-        <p class="sub">등판은 팀 경기 대비 등판 비율, 이닝 비중은 팀 전체 이닝에서 차지하는 비율이에요.${seg.bat.some((p) => p.est) ? ' ≈는 누적 출루율로 역산한 추정치입니다.' : ''}</p></section>`;
+        <p class="sub">등판은 팀 경기 대비 등판 비율, 이닝 비중은 팀 전체 이닝에서 차지하는 비율이에요.${seg.bat.some((p) => p.est) ? ' ≈는 누적 출루율로 역산한 추정치입니다.' : ''}</p></section>
+      ${an.segs.length > 2 ? `<section><h2>선수별 요일 흐름</h2><p class="sub">흐린 숫자는 그 구간의 타석이나 이닝이 적은 기록이에요.</p>${flow('타자 OPS', an, 'bat', 'ops', S.r3, -1)}${flow('투수 ERA', an, 'pit', 'era', S.r2, 1)}</section>` : ''}
+      ${an.segs.length > 1 ? `<section><h2>상대가 강해질수록 팀 성적은</h2><p class="sub">오른쪽으로 갈수록 높은 점수에서 만난 상대예요.</p><div class="lcs">${lineChart('팀 OPS', an.segs, (s) => s.batTeam.ops, S.r3)}${lineChart('팀 ERA (낮을수록 좋음)', an.segs, (s) => s.pitTeam.era, S.r2)}</div></section>` : ''}
+      ${an.segs.length > 1 && hi.length ? `<section><h2>눈에 띄는 선수</h2><dl class="hi">${hi.map((h) => `<div><dt>${h.k}</dt><dd>${esc(h.name)}</dd><dd>${h.v}</dd></div>`).join('')}</dl><p class="sub">MVP와 피홈런 주의는 시즌 전체, 유지력과 하락폭은 위에서 고른 비교 구간 기준이에요. 표본이 부족한 선수는 뺐습니다.</p></section>` : ''}
+      ${teamView(t)}`;
   };
 
+  /* ---------- 팀 분석: 기록을 한 번만 넣어도 나온다 ---------- */
+  const rankBars = (title, rows, key, fmt, team, note) => {
+    const l = rows.filter((p) => num(p[key]));
+    if (!l.length) return '';
+    const max = Math.max(...l.map((p) => p[key]), num(team) ? team : 0) * 1.04 || 1, X = (v) => (v / max) * 100;
+    return `<div class="rk"><h3>${title}</h3><p class="sub">${num(team) ? `세로선은 팀 ${fmt(team)}. ` : ''}${note}</p><ol class="rank">${l.map((p) => `<li class="${p.level === 'low' ? 'low' : ''}" tabindex="0" data-tip="${esc(p.name)} ${fmt(p[key])}, ${num(p.pa) ? `${S.int(p.pa)}타석` : `${S.fmtIp(p.ip)}이닝`}, 표본 ${S.LEVEL[p.level]}"><b>${esc(p.name)}</b><span class="t"><i style="width:${X(p[key])}%"></i>${num(team) ? `<u style="left:${X(team)}%"></u>` : ''}</span><span class="v">${p.est ? '≈' : ''}${fmt(p[key])}</span></li>`).join('')}</ol></div>`;
+  };
+  const teamView = (t) => {
+    const q = S.insight(t), li = (l, none) => (l.length ? `<ul>${l.map(([k, v]) => `<li><b>${k}</b><span>${v}</span></li>`).join('')}</ul>` : `<p class="sub">${none}</p>`);
+    const by = (l, key, dir) => [...l].sort((x, y) => (x.level === 'low') - (y.level === 'low') || dir * ((x[key] ?? 0) - (y[key] ?? 0)));
+    const low = t.bat.some((p) => p.level === 'low') || t.pit.some((p) => p.level === 'low');
+    return `<section><h2>우리 팀 강점과 약점</h2>
+        <div class="gw"><div><h3 class="good">강점</h3>${li(q.good, '아직 뚜렷한 강점이 없어요.')}</div><div><h3 class="bad">약점</h3>${li(q.weak, '눈에 띄는 약점이 없어요.')}</div></div>
+        ${q.facts.length ? `<dl class="hi two">${q.facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>` : ''}
+        <p class="sub">${t.label} 성적이고, 다른 유저와 비교한 게 아니라 우리 팀 기록만 보고 고른 거예요.</p></section>
+      <section><h2>우리 팀 선수 순위</h2><div class="lcs">
+        ${rankBars('타자 OPS', by(t.bat, 'ops', -1), 'ops', S.r3, t.batTeam.ops, '길수록 잘 친 선수예요.')}
+        ${rankBars('선발 ERA', by(t.pit.filter((p) => p.sp), 'era', 1), 'era', S.r2, t.pitTeam.era, '짧을수록 잘 막은 투수예요.')}
+        ${rankBars('불펜 ERA', by(t.pit.filter((p) => !p.sp), 'era', 1), 'era', S.r2, t.pitTeam.era, '짧을수록 잘 막은 투수예요.')}</div>
+        ${low ? '<p class="sub">흐린 줄은 타석이나 이닝이 적어서 아래로 내렸어요.</p>' : ''}</section>
+      ${q.watch.length ? `<section><h2>점검해 볼 선수</h2><ul class="watch">${q.watch.map((w) => `<li><b>${esc(w.name)}</b><span>${w.why.join('<br>')}</span></li>`).join('')}</ul></section>` : ''}
+      ${q.lead.length ? `<section><h2>부문별 1위</h2><dl class="hi two">${q.lead.map((h) => `<div><dt>${h.k}</dt><dd>${esc(h.name)}</dd><dd>${h.v}</dd></div>`).join('')}</dl></section>` : ''}`;
+  };
+  const nextTip = (snap) => {
+    if (S.dayIndex(snap.date) === 6) return '지금은 주 전체 성적만 있어요. 이번 주 앞 요일에 찍어 둔 사진이 있으면 지금 넣어도 돼요. 그 요일을 고르고 올리면 요일별 성적으로 나눠 드려요.';
+    return '점수가 더 오른 뒤에 한 번 더 넣으면, 그 뒤 경기만 떼어 강한 상대에게 누가 버티고 누가 떨어지는지 보여 드려요. 매일 한 번씩 넣으면 가장 정확해요.';
+  };
+
+  const segLine = (s) => [num(s.games) ? `${s.games}경기 ${s.w}승 ${s.d}무 ${s.l}패` : '', num(s.batTeam.ops) ? `팀 OPS ${S.r3(s.batTeam.ops)}` : '', num(s.pitTeam.era) ? `팀 ERA ${S.r2(s.pitTeam.era)}` : '', num(s.start) ? `${S.int(s.start)}점에서 시작` : ''].filter(Boolean).join(' · ');
+  const flow = (title, an, kind, key, fmt, dir) => {
+    const cols = [...an.segs, an.total], at = cols.map((s) => new Map(s[kind].map((p) => [p.name, p])));
+    const rows = an.total[kind].filter((p) => num(p[key])).sort((x, y) => (x.level === 'low') - (y.level === 'low') || dir * (x[key] - y[key]));
+    const T = kind === 'bat' ? 'batTeam' : 'pitTeam';
+    return rows.length ? `<h3>${title}</h3><div class="scroll"><table><thead><tr><th>선수</th>${cols.map((s) => `<th>${s === an.total ? '주 전체' : s.label}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(r.name)}</td>${at.map((m) => { const p = m.get(r.name); return `<td class="${p && p.level === 'low' ? 'dim' : ''}">${p ? fmt(p[key]) : '–'}</td>`; }).join('')}</tr>`).join('')}<tr class="tot"><td>팀</td>${cols.map((s) => `<td>${fmt(s[T][key])}</td>`).join('')}</tr></tbody></table></div>` : '';
+  };
   const lineChart = (title, segs, get, fmt) => {
     const v = segs.map(get), ok = v.filter(num);
     if (ok.length < 2) return '';
@@ -296,8 +344,21 @@
     if (!rows.length) return '<p class="sub">두 구간에 모두 나온 타자가 없어요.</p>';
     const vals = rows.flatMap((r) => [r.a, r.b]), lo = Math.max(0, Math.min(...vals) - 0.08), hi = Math.max(...vals) + 0.05;
     const X = (v) => ((v - lo) / (hi - lo)) * 100;
-    return `<div class="row end"><h3>선수별 OPS 유지율</h3><div class="legend"><span><i style="background:var(--a)"></i>${a.label}</span><span><i style="background:var(--b)"></i>${b.label}</span></div></div>
+    return `<div class="row end"><h3>타자 OPS (${b.label}에 잘 친 순)</h3><div class="legend"><span><i style="background:var(--a)"></i>${a.label}</span><span><i style="background:var(--b)"></i>${b.label}</span></div></div>
       <div class="dumb">${rows.map((r) => `<div class="r ${r.level === 'low' ? 'low' : ''}"><b>${esc(r.name)}</b><div class="t" tabindex="0" data-tip="${esc(r.name)}: ${a.label} ${S.r3(r.a)}, ${b.label} ${S.r3(r.b)}, 표본 ${S.LEVEL[r.level]}"><span class="bar" style="left:${Math.min(X(r.a), X(r.b))}%;width:${Math.abs(X(r.a) - X(r.b))}%"></span><span class="dot" style="left:${X(r.a)}%;background:var(--a)"></span><span class="dot" style="left:${X(r.b)}%;background:var(--b)"></span></div><span class="v">${r.est ? '≈' : ''}${S.r3(r.a)} → ${S.r3(r.b)}</span><span class="k">${num(r.keep) ? (r.keep * 100).toFixed(1) + '%' : '–'}</span></div>`).join('')}</div>`;
+  };
+  const toughView = (a, b) => {
+    const q = S.tough(a, b), at = (s) => (num(s.start) ? `${s.label}(${S.int(s.start)}점에서 시작)` : s.label);
+    const best = (l, tag) => { const m = l.filter((r) => r.tag === tag); return tag === 'up' ? m.slice(0, 3) : m.slice(-3).reverse(); }; // 앞에서부터 잘한 순
+    const pick = (tag) => [...best(q.bat, tag).map((r) => [r.name, `OPS ${S.r3(r.a)} → ${S.r3(r.b)}`]), ...best(q.pit, tag).map((r) => [r.name, `ERA ${S.r2(r.a)} → ${S.r2(r.b)}`])];
+    const li = (l, none) => (l.length ? `<ul>${l.map(([n, v]) => `<li><b>${esc(n)}</b><span>${v}</span></li>`).join('')}</ul>` : `<p class="sub">${none}</p>`);
+    const early = [a, b].some((s) => s.level === 'low');
+    return `<p class="sub">${at(a)} → ${at(b)} 비교예요. ${num(q.keep) ? `팀 OPS는 앞 구간의 <b>${(q.keep * 100).toFixed(1)}%</b>였고, 선수마다 이보다 잘 버텼는지를 봤어요.` : ''}${q.easier ? ' <b>뒤 구간의 시작 점수가 더 낮아서, 이번에는 상대가 더 강했다고 보기 어려워요.</b>' : ''}</p>
+      ${early ? '<div class="note">경기 수가 적은 구간이 있어요. 결과가 우연히 튈 수 있으니 참고만 해 주세요.</div>' : ''}
+      <div class="gw duo"><div><h3 class="good">강팀에도 강한 선수</h3>${li(pick('up'), '아직 뚜렷한 선수가 없어요.')}</div><div><h3 class="bad">상대가 강해지면 떨어지는 선수</h3>${li(pick('down'), '팀보다 크게 떨어진 선수가 없어요.')}</div></div>
+      ${dumbbell(q.bat, a, b)}
+      ${q.pit.length ? `<h3>투수 ERA (${b.label}에 잘 막은 순)</h3><div class="scroll"><table><thead><tr><th>투수</th><th>${a.label}</th><th>${b.label}</th><th>변화</th><th>표본</th></tr></thead><tbody>${q.pit.map((r) => `<tr><td>${esc(r.name)}</td><td>${S.r2(r.a)}</td><td>${S.r2(r.b)}</td><td class="${r.rise <= 0 ? 'good' : 'bad'}">${r.rise > 0 ? '+' : ''}${r.rise.toFixed(2)}</td><td>${lv(r.level)}</td></tr>`).join('')}</tbody></table></div>` : ''}
+      <h3>팀 전체</h3>${compareTeam(a, b)}${!cur.an.weekend ? '<p class="sub">금요일과 토·일요일 기록이 모두 있으면 평일과 주말로도 나눠 볼 수 있어요.</p>' : ''}`;
   };
   const compareTeam = (a, b) => `<div class="scroll"><table><thead><tr><th>팀</th><th>${a.label}</th><th>${b.label}</th><th>변화</th></tr></thead><tbody>${[
     ['OPS', (s) => s.batTeam.ops, S.r3, 1], ['경기당 득점', (s) => s.rg, S.r2, 1], ['경기당 홈런', (s) => s.hrg, S.r2, 1], ['경기당 실점', (s) => s.rag, S.r2, -1], ['ERA', (s) => s.pitTeam.era, S.r2, -1], ['WHIP', (s) => s.pitTeam.whip, S.r2, -1],
@@ -385,6 +446,7 @@
     if (d.tab) return go(d.tab);
     if (d.act) return ACT[d.act]();
     if (d.mode) { db.mode = +d.mode; save(); return render(); }
+    if (d.seg) { const y = scrollY; ui.seg = d.seg; render(); scrollTo(0, y); const el = $(`[data-seg="${d.seg}"]`); if (el) el.focus({ preventScroll: true }); return; }
     if (d.day || d.week) {
       const was = ui.draft ? ui.draft.date : ui.date || guessDate(true), today = S.toIso(new Date());
       let to = d.day || addDays(was, +d.week);
@@ -396,7 +458,7 @@
     }
     if (d.addrow) { ui.draft[d.addrow].push({ name: '' }); return render(); }
     if (d.del) { const [k, i] = d.del.split(':'); ui.draft[k].splice(+i, 1); return render(); }
-    if (d.edit) { ui.sample = null; clearShots(); ui.draft = JSON.parse(JSON.stringify(find(d.edit))); return go('add'); }
+    if (d.edit) { ui.sample = null; clearShots(); ui.draft = JSON.parse(JSON.stringify(find(d.edit))); for (const k of ['bat', 'pit']) ui.draft[k].forEach((p) => (p._was = p.name)); return go('add'); }
     if (d.open) { ui.sample = null; ui.season = d.open; ui.a = ui.b = ui.seg = null; return go('report'); }
     if (d.rm && confirm('이 기록을 삭제할까요? 되돌릴 수 없어요.')) {
       for (const s of Object.values(db.seasons)) { s.snaps = s.snaps.filter((x) => x.id !== d.rm); if (!s.snaps.length) delete db.seasons[s.id]; }
@@ -410,7 +472,7 @@
     if (t.id === 'importF') return t.files[0] && importFile(t.files[0]);
     if (t.id === 'seasonSel') { ui.season = t.value; ui.a = ui.b = ui.seg = null; return render(); }
     const y = scrollY;
-    if (t.id === 'selA' || t.id === 'selB' || t.id === 'selSeg') { ui[{ selA: 'a', selB: 'b', selSeg: 'seg' }[t.id]] = t.value; render(); return scrollTo(0, y); }
+    if (t.id === 'selA' || t.id === 'selB') { ui[{ selA: 'a', selB: 'b' }[t.id]] = t.value; render(); return scrollTo(0, y); }
     if (d.shot !== undefined && t.value) { const s = ui.shots[+d.shot]; s.state = 'wait'; ui.busy = true; render(); await readShot(s, t.value); ui.busy = false; return render(); }
     if (d.role) {
       const roles = src().roles, r = (roles[d.name] = roles[d.name] || {});

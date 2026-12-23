@@ -148,3 +148,31 @@ td small { color: var(--sub); font-weight: 500; }
 .days button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .days button[aria-pressed=true] span, .days button[aria-pressed=true] em { color: inherit; }
 .days button:disabled { opacity: .4; cursor: default; }
+.gw { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+.gw > div { background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+.gw ul { list-style: none; margin: 0; padding: 0; }
+.gw li { padding: 8px 0; border-top: 1px solid var(--line); }
+.gw li:first-child { border-top: 0; }
+.gw li b, .gw li span { display: block; }
+.gw li span { font-size: 14px; color: var(--sub); font-variant-numeric: tabular-nums; }
+.rk { background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 14px; align-self: start; }
+.rank { list-style: none; margin: 8px 0 0; padding: 0; }
+.rank li { display: grid; grid-template-columns: 92px 1fr 56px; gap: 10px; align-items: center; min-height: 34px; }
+.rank b { font-size: 15px; line-height: 1.25; }
+.rank .t { position: relative; height: 14px; }
+.rank i { position: absolute; inset: 0 auto 0 0; background: var(--a); border-radius: 0 4px 4px 0; }
+.rank u { position: absolute; top: -10px; bottom: -10px; width: 2px; margin-left: -1px; background: var(--ink); opacity: .55; }
+.rank .v { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+.rank .low { opacity: .5; }
+.watch { list-style: none; margin: 0; padding: 0 14px; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; }
+.watch li { display: grid; grid-template-columns: 92px 1fr; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); }
+.watch li:first-child { border-top: 0; }
+.watch span { font-size: 14px; color: var(--sub); }
+.next { background: var(--soft); border-radius: 8px; padding: 12px 14px; }
+.next p { font-size: 15px; }
+.hi.two { grid-template-columns: repeat(auto-fill, minmax(145px, 1fr)); gap: 0 20px; }
+.gw.duo li { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.segs { display: flex; flex-wrap: wrap; gap: 6px; }
+.segs button { min-height: 40px; padding: 6px 14px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.segs button[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); font-weight: 700; }
+td.dim { opacity: .55; }

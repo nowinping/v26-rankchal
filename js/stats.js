@@ -34,7 +34,17 @@
 
   /* ---------- 간편 모드 보정 ----------
      볼넷 화면이 없어도 누적 출루율·타수·안타가 있으면 사사구 수를 역산할 수 있다. */
+  /* 투수는 자책점·탈삼진 화면이 빠져도 ERA·K/9·BB/9·HR/9·WHIP과 이닝으로 개수를 되돌린다 */
+  const restore = (p) => {
+    if (!num(p.ip) || p.ip <= 0) return p;
+    const q = { ...p, _r: [] }, set = (k, v) => { if (!num(q[k]) && num(v)) { q[k] = Math.max(0, Math.round(v)); q._r.push(k); } };
+    const per9 = (v) => (num(v) ? (v * p.ip) / 27 : null);
+    set('er', per9(p.era)); set('so', per9(p.k9)); set('bb', per9(p.bb9)); set('hra', per9(p.hr9));
+    if (num(p.whip) && num(q.bb)) set('ha', (p.whip * p.ip) / 3 - q.bb);
+    return q._r.length ? q : p;
+  };
   S.normalize = (p, kind) => {
+    if (kind === 'pit') return restore(p);
     if (kind !== 'bat' || num(p.bb) || !num(p.obp) || !num(p.ab) || !num(p.h) || p.obp >= 1) return p;
     const walks = Math.max(0, Math.round((p.obp * p.ab - p.h) / (1 - p.obp)));
     return { ...p, bb: walks, hbp: 0, sf: 0, est: true };
@@ -51,6 +61,8 @@
       if (!num(p[k])) { out[k] = null; continue; }
       const d = c[k] - p[k];
       if (d < 0) {
+        // 비율에서 되돌린 개수는 반올림 때문에 조금 어긋날 수 있다
+        if ([c, p].some((q) => q._r && q._r.includes(k)) && d >= -2) { out[k] = 0; continue; }
         // 역산한 사사구는 반올림 때문에 1~2 정도 음수가 나올 수 있다
         out[k] = out.est && (k === 'bb' || k === 'hbp') ? 0 : null;
         if (out[k] === null) out.bad.push(k);
@@ -127,17 +139,30 @@
     seg.games = [seg.w, seg.d, seg.l].every(num) ? seg.w + seg.d + seg.l : null;
     seg.winp = num(seg.games) ? div(seg.w, seg.w + seg.l) : null; // 무승부 제외 승률
     seg.pts = L.pts; seg.rank = L.rank; seg.total = L.total;
+    seg.start = prev && num(P.pts) ? P.pts : null; // 매칭은 전날 얻은 점수로 잡힌다. 구간을 시작할 때의 점수가 곧 상대의 수준이다
     seg.ptsGain = prev && num(L.pts) && num(P.pts) ? L.pts - P.pts : null;
+    // 지난 기록의 구단 합계가 선수 합보다 크면 화면 아래에 잘린 투수가 있었다는 뜻이다
+    const hid = (kind) => { const T = prev && prev.team && prev.team[kind], l = (prev && prev[kind]) || []; return kind === 'pit' && !!T && num(T.ip) && l.every((q) => num(q.ip)) && T.ip > l.reduce((a, q) => a + q.ip, 0); };
     for (const kind of ['bat', 'pit']) {
       const old = new Map(((prev && prev[kind]) || []).map((p) => [p.name, p]));
       seg[kind] = (cur[kind] || []).map((p) => {
         const d = S.diffPlayer(p, old.get(p.name), kind);
         d.isNew = !!prev && !old.has(p.name);
+        // 지난 사진에서 잘렸던 투수는 누적 전체를 이 구간 성적으로 볼 수 없다. 한 주 합계에만 넣는다
+        if (d.isNew && (hid(kind) || (num(seg.games) && num(p.g) && p.g > seg.games))) {
+          d.whole = Object.fromEntries(RC.RAW[kind].map((k) => [k, d[k]]));
+          for (const k of RC.RAW[kind]) d[k] = null;
+          d.isNew = false;
+          seg.warn.push(`${p.name}: ${RC.DAYS[S.dayIndex(prev.date)]}요일 기록에 없어서 ${seg.label} 성적을 따로 나눌 수 없어요. 주 전체 성적에만 넣었어요.`);
+        }
         if (d.bad.length) seg.warn.push(`${p.name}: ${d.bad.map((k) => RC.FIELDS[kind][k].name).join('·')} 누적값이 이전보다 작아요. 잘못 읽혔거나 카드가 바뀐 경우입니다.`);
         return d;
       });
       const now = new Set(seg[kind].map((p) => p.name)), gone = [...old.keys()].filter((n) => !now.has(n));
-      if (gone.length) seg.warn.push(`${gone.join(', ')} 선수가 기록실에서 사라졌어요. ${RC.DAYS[S.dayIndex(prev.date)]}요일 기록 이후의 성적은 알 수 없어 빠집니다.`);
+      const T = cur.team && cur.team[kind];
+      const cut = kind === 'pit' && T && num(T.ip) && cur.pit.every((q) => num(q.ip)) && T.ip > cur.pit.reduce((a, q) => a + q.ip, 0);
+      if (gone.length && cut) seg.warn.push(`${gone.join(', ')} 선수가 ${RC.DAYS[S.dayIndex(cur.date)]}요일 사진에 없어요. 투수 표 아래쪽이 잘린 것 같아요. 표를 내려서 찍은 사진이 있으면 추가해 주세요.`);
+      else if (gone.length) seg.warn.push(`${gone.join(', ')} 선수가 기록실에서 사라졌어요. ${RC.DAYS[S.dayIndex(prev.date)]}요일 기록 이후의 성적은 알 수 없어 빠집니다.`);
     }
     return finish(seg, roles);
   };
@@ -147,14 +172,15 @@
   S.combine = (segs, label, roles) => {
     if (segs.length === 1) return { ...segs[0], label };
     const last = segs[segs.length - 1];
-    const out = { label, pts: last.pts, rank: last.rank, total: last.total, warn: segs.flatMap((s) => s.warn) };
+    const out = { label, start: segs[0].start, pts: last.pts, rank: last.rank, total: last.total, warn: segs.flatMap((s) => s.warn) };
     for (const k of ['w', 'd', 'l']) out[k] = segs.every((s) => num(s[k])) ? segs.reduce((a, s) => a + s[k], 0) : null;
     out.games = [out.w, out.d, out.l].every(num) ? out.w + out.d + out.l : null;
     out.winp = div(out.w, z(out.w) + z(out.l));
     for (const kind of ['bat', 'pit']) {
       const m = new Map();
-      for (const s of segs) for (const p of s[kind]) {
-        if (!m.has(p.name)) { m.set(p.name, { name: p.name, est: p.est, ...Object.fromEntries(RC.RAW[kind].map((k) => [k, p[k]])) }); continue; }
+      for (const s of segs) for (const r of s[kind]) {
+        const p = r.whole && !segs[0].from ? { ...r, ...r.whole } : r; // whole은 월요일부터의 누적이라 앞 구간 값에 더하지 않고 바꿔 넣는다
+        if (!m.has(p.name) || p !== r) { m.set(p.name, { name: p.name, est: p.est, ...Object.fromEntries(RC.RAW[kind].map((k) => [k, p[k]])) }); continue; }
         const q = m.get(p.name); q.est = q.est || p.est;
         for (const k of RC.RAW[kind]) q[k] = num(q[k]) && num(p[k]) ? q[k] + p[k] : null;
       }
@@ -203,8 +229,23 @@
     const weekend = f >= 0 && f < snaps.length - 1 ? S.combine(segs.slice(f + 1), '주말', roles) : null;
     const options = [...segs];
     if (weekday && weekend) options.push(weekday, weekend);
-    if (segs.length > 1) options.push(total);
-    return { snaps, segs, total, weekday, weekend, options };
+    // 처음 보여 줄 비교: 경기 수로 앞 절반(약한 상대)과 뒤 절반(강한 상대)을 나눈다
+    let early = null, late = null;
+    if (segs.length > 1) {
+      let i = 0, n = 0;
+      const all = segs.reduce((a, q) => a + z(q.games), 0);
+      if (segs.every((q) => num(q.games))) for (i = 0; i < segs.length - 2; i++) { n += segs[i].games; if (n >= all / 2) break; }
+      else i = Math.ceil(segs.length / 2) - 1;
+      const part = (from, to) => {
+        if (to - from === 1) return segs[from];
+        if (weekday && weekend && i === f) return from ? weekend : weekday;
+        const q = S.combine(segs.slice(from, to), S.rangeLabel(from ? snaps[from - 1] : null, snaps[to - 1]), roles);
+        options.push(q); return q;
+      };
+      early = part(0, i + 1); late = part(i + 1, segs.length);
+      options.push(total);
+    }
+    return { snaps, segs, total, weekday, weekend, early, late, options };
   };
 
   /* ---------- 상호 검산: 서로 다른 화면의 숫자끼리 맞춰 본다 ---------- */
@@ -254,6 +295,19 @@
     return rows;
   };
 
+  /* a: 앞 구간(약한 상대), b: 뒤 구간(강한 상대). 상대가 강해지면 누구나 떨어지므로 팀이 떨어진 정도와 견준다.
+     tag: 'up' 강한 상대에게도 팀 평균보다 잘하고 덜 떨어졌다, 'down' 팀보다 크게 무너졌다 */
+  S.tough = (a, b) => {
+    const A = a.batTeam.ops, B = b.batTeam.ops, tk = div(B, A);
+    const bat = S.compare(a, b).map((r) => ({ ...r, tag: r.level === 'low' || !num(tk) || !num(r.keep) ? '' : r.b >= B && r.keep >= tk ? 'up' : (r.a >= A && r.b < B) || r.keep < tk - 0.1 ? 'down' : '' })).sort((x, y) => (x.level === 'low') - (y.level === 'low') || y.b - x.b);
+    const ea = a.pitTeam.era, eb = b.pitTeam.era, tr = num(ea) && num(eb) ? eb - ea : null, old = new Map(a.pit.map((p) => [p.name, p]));
+    const pit = b.pit.filter((p) => num(p.era) && old.has(p.name) && num(old.get(p.name).era)).map((p) => {
+      const q = old.get(p.name), rise = p.era - q.era, level = [p.level, q.level].includes('low') ? 'low' : [p.level, q.level].includes('mid') ? 'mid' : 'high';
+      return { name: p.name, sp: p.sp, a: q.era, b: p.era, rise, level, tag: level === 'low' || tr === null ? '' : p.era <= eb && rise <= tr ? 'up' : (q.era <= ea && p.era > eb) || rise > tr + 1 ? 'down' : '' };
+    }).sort((x, y) => (x.level === 'low') - (y.level === 'low') || x.b - y.b);
+    return { bat, pit, keep: tk, easier: num(a.start) && num(b.start) && b.start < a.start };
+  };
+
   S.highlights = (seg, cmp) => {
     const out = [];
     const best = (rows, key, dir) => rows.filter((p) => num(p[key]) && p.level !== 'low').sort((x, y) => dir * (x[key] - y[key]))[0];
@@ -271,6 +325,79 @@
     const hr = best(seg.pit, 'hr9', -1);
     if (hr && hr.hr9 > 0) out.push({ k: '피홈런 주의', name: hr.name, v: `HR/9 ${S.r2(hr.hr9)}` });
     return out;
+  };
+
+  /* ---------- 한 구간만으로 보는 팀 분석. 다른 유저와의 비교가 아니라 우리 팀 안에서의 비교다 ---------- */
+  S.insight = (seg) => {
+    const T = seg.batTeam, P = seg.pitTeam, good = [], weak = [], lead = [], watch = [];
+    const pct = (v) => `${Math.round(v * 100)}%`;
+    const bats = seg.bat.filter((p) => num(p.ops) && p.level !== 'low').sort((x, y) => y.ops - x.ops);
+    const pits = seg.pit.filter((p) => num(p.era) && p.level !== 'low').sort((x, y) => x.era - y.era);
+
+    if (num(T.rispavg) && num(T.avg) && T.rispab >= 50) {
+      const d = T.rispavg - T.avg, t = `득점권 타율 ${S.r3(T.rispavg)}, 전체 타율 ${S.r3(T.avg)}`;
+      if (d >= 0.015) good.push(['찬스에 강해요', t]); else if (d <= -0.015) weak.push(['찬스에서 식어요', t]);
+    }
+    if (bats.length >= 7) {
+      const avg = (l) => l.reduce((a, p) => a + p.ops, 0) / l.length, hi = avg(bats.slice(0, 3)), lo = avg(bats.slice(-3));
+      const t = `OPS 상위 3명 평균 ${S.r3(hi)}, 하위 3명 평균 ${S.r3(lo)}`;
+      if (lo / hi >= 0.8) good.push(['타선이 고르게 쳐요', t]); else if (lo / hi < 0.7) weak.push(['상·하위 타자 차이가 커요', t]);
+    }
+    if (!T.est && num(T.bbk) && T.so >= 30) {
+      const t = `볼넷 ${S.int(T.bb)}개, 삼진 ${S.int(T.so)}개`;
+      if (T.bbk >= 1) good.push(['삼진보다 볼넷이 많아요', t]); else if (T.bbk < 0.5) weak.push(['볼넷에 비해 삼진이 많아요', t]);
+    }
+    const era = (l) => { const o = l.reduce((a, p) => a + z(p.ip), 0); return l.length && l.every((p) => num(p.er) && num(p.ip)) && o >= 90 ? (l.reduce((a, p) => a + p.er, 0) * 27) / o : null; };
+    const sp = era(seg.pit.filter((p) => p.sp)), rp = era(seg.pit.filter((p) => !p.sp));
+    if (num(sp) && num(rp)) {
+      const t = `선발 ERA ${S.r2(sp)}, 불펜 ERA ${S.r2(rp)}`, d = Math.max(sp, rp) - Math.min(sp, rp);
+      if (d >= 0.3 && Math.max(sp, rp) >= Math.min(sp, rp) * 1.25) weak.push([sp > rp ? '선발이 불펜보다 많이 맞아요' : '불펜이 선발보다 많이 맞아요', t]);
+      else good.push(['선발과 불펜이 고르게 막아요', t]);
+    }
+    if (num(P.kbb) && P.bb >= 10) {
+      const t = `탈삼진 ${S.int(P.so)}개, 볼넷 ${S.int(P.bb)}개`;
+      if (P.kbb >= 4) good.push(['투수진 제구가 좋아요', t]); else if (P.kbb < 2) weak.push(['투수진 볼넷이 많아요', t]);
+    }
+    if (num(T.sb) && num(T.cs) && T.sb + T.cs >= 10) {
+      const r = T.sb / (T.sb + T.cs), t = `도루 ${T.sb}번 성공, ${T.cs}번 실패(성공률 ${pct(r)})`;
+      if (r >= 0.8) good.push(['도루가 잘 통해요', t]); else if (r < 0.7) weak.push(['도루 실패가 잦아요', t]);
+    }
+
+    const facts = [];
+    if (num(seg.rg) && num(seg.rag)) facts.push(['경기당 득점 : 실점', `${S.r2(seg.rg)} : ${S.r2(seg.rag)}`]);
+    if (num(T.hr) && T.h > 0) facts.push(['안타 중 홈런', pct(T.hr / T.h)]);
+    if (num(T.babip)) facts.push(['팀 BABIP', S.r3(T.babip)]);
+    if (num(P.k9)) facts.push(['투수진 K/9', S.r2(P.k9)]);
+
+    const top = (k, rows, key, fmt, dir = -1) => {
+      const l = rows.filter((p) => num(p[key])).sort((x, y) => dir * (x[key] - y[key]));
+      if (!l.length || (dir < 0 && l[0][key] <= 0)) return;
+      const same = l.filter((p) => p[key] === l[0][key]);
+      if (same.length > 3) return; // 여럿이 같으면 1위라고 할 만한 게 없다
+      lead.push({ k, name: same.map((p) => p.name).join(', '), v: fmt(l[0][key]) });
+    };
+    const n = (u) => (v) => `${S.int(v)}${u}`;
+    top('홈런', seg.bat, 'hr', n('개')); top('타점', seg.bat, 'rbi', n('점')); top('득점', seg.bat, 'r', n('점'));
+    top('안타', seg.bat, 'h', n('개')); top('타율', bats, 'avg', S.r3); top('출루율', bats, 'obp', S.r3); top('장타율', bats, 'slg', S.r3);
+    top('득점권 타율', seg.bat.filter((p) => p.rispab >= 20), 'rispavg', S.r3); top('도루', seg.bat, 'sb', n('개'));
+    top('다승', seg.pit, 'w', n('승')); top('탈삼진', seg.pit, 'so', n('개')); top('K/9', pits, 'k9', S.r2); top('WHIP', pits, 'whip', S.r2, 1);
+    top('이닝', seg.pit, 'ip', S.fmtIp); top('세이브', seg.pit, 'sv', n('개')); top('홀드', seg.pit, 'hld', n('개'));
+
+    for (const p of bats) {
+      const why = [];
+      if (num(T.ops) && p.ops < T.ops * 0.85) why.push(`OPS ${S.r3(p.ops)}, 팀보다 ${S.r3(T.ops - p.ops)} 낮아요`);
+      if (num(p.kp) && num(T.kp) && p.kp >= T.kp + 6) why.push(`100타석에 삼진 ${S.r1(p.kp)}개, 팀은 ${S.r1(T.kp)}개`);
+      if (p.rispab >= 30 && num(p.rispavg) && num(p.avg) && p.rispavg <= p.avg - 0.08) why.push(`득점권 타율 ${S.r3(p.rispavg)}, 평소 ${S.r3(p.avg)}`);
+      if (why.length) watch.push({ name: p.name, why, bad: T.ops ? 1 - p.ops / T.ops : 0 });
+    }
+    for (const p of pits) {
+      const why = [];
+      if (num(P.era) && p.era >= P.era * 1.5 && p.era - P.era >= 0.5) why.push(`ERA ${S.r2(p.era)}, 팀은 ${S.r2(P.era)}`);
+      if (num(p.hr9) && num(P.hr9) && p.hra >= 3 && p.hr9 >= P.hr9 * 1.6) why.push(`9이닝당 피홈런 ${S.r2(p.hr9)}개, 팀은 ${S.r2(P.hr9)}개`);
+      if (why.length) watch.push({ name: p.name, why, bad: P.era ? (p.era / P.era - 1) / 3 : 0 });
+    }
+    watch.sort((x, y) => y.why.length - x.why.length || y.bad - x.bad);
+    return { good, weak, facts, lead, watch: watch.slice(0, 6) };
   };
 
   S.r3 = (v) => (num(v) ? v.toFixed(3).replace(/^0(?=\.)/, '') : '–');

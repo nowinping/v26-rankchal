@@ -27,58 +27,99 @@
     return m ? { name: m[1] + (m[2] || '') + (m[3] ? `'${m[3]}` : ''), year: !!m[3] } : null;
   };
 
+  /* 구단명은 선수 줄마다 같은 자리에 같은 글자로 되풀이된다. 어느 구단이든 되풀이되는 한글로 줄 간격을 잡는다 */
+  P.club = (words) => {
+    const groups = [];
+    for (const w of words) {
+      if (!/^[가-힣]{2,}$/.test(w.text) || ht(w) < 8) continue;
+      const q = groups.find((o) => o[0].text === w.text && Math.abs(o[0].x0 - w.x0) < ht(w) * 0.8);
+      if (q) q.push(w); else groups.push([w]);
+    }
+    const q = groups.sort((a, b) => b.length - a.length || b[0].x0 - a[0].x0)[0];
+    if (!q || q.length < 4) return null;
+    const ys = q.map(cy).sort((a, b) => a - b), d = ys.slice(1).map((y, i) => y - ys[i]).filter((v) => v > 12);
+    if (d.length < 3) return null;
+    const unit = Math.min(...d), pitch = median(d.map((v) => v / Math.round(v / unit)));
+    if (d.some((v) => Math.abs(v / pitch - Math.round(v / pitch)) > 0.12)) return null; // 간격이 들쭉날쭉하면 표가 아니다
+    // 이름은 구단명보다 0.34 위에 있다. 줄마다 가장 왼쪽 글자를 모아 이름이 시작하는 자리를 구한다
+    const lefts = q.map((c) => words.filter((w) => HANGUL.test(w.text) && cx(w) > c.x0 - pitch * 1.6 && cx(w) < c.x0 + pitch && Math.abs(cy(w) - cy(c) + pitch * 0.35) < pitch * 0.13).map((w) => w.x0)).filter((l) => l.length).map((l) => Math.min(...l));
+    if (lefts.length < 2) return null;
+    const rows = [];
+    for (let i = 0, n = Math.round((ys[ys.length - 1] - ys[0]) / pitch); i <= n; i++) {
+      const y = ys[0] + ((ys[ys.length - 1] - ys[0]) * i) / n, hit = ys.find((v) => Math.abs(v - y) < pitch * 0.12);
+      rows.push((hit ?? y) - pitch * 0.185);
+    }
+    return { x: median(lefts), pitch, rows };
+  };
+
   /* 표의 뼈대: 이름 위치, 줄 간격, 줄 중심 */
   P.grid = (words) => {
     const found = [];
     // 한글 이름은 "이 정 후 '22"처럼 쪼개져 읽힌다. 따옴표+연도로 끝나는 짧은 묶음을 찾는다
     const yearEnd = /^['’‘`´"”“]\s?\d{2}$/;
-    for (const w of words) {
+    for (const loose of [false, true]) for (const w of loose && found.length >= 3 ? [] : words) {
       const t = w.text.replace(/\s/g, '');
+      if (loose ? !/^\d{2}$/.test(t) : false) continue;
       if (/[가-힣]{2,5}[A-Z]?['’‘`´"”“]\d{2}$/.test(t)) { found.push({ x: w.x0, y: cy(w) }); continue; }
-      if (!yearEnd.test(t)) continue;
+      if (!loose && !yearEnd.test(t)) continue;
       const h = Math.max(ht(w), 14);
       const run = words.filter((q) => q !== w && /^[가-힣]{1,5}[A-Z]?$/.test(q.text) && Math.abs(cy(q) - cy(w)) < h * 1.1 && q.x0 < w.x0 && w.x0 - q.x0 < h * 9).sort((a, b) => b.x0 - a.x0);
       let edge = w.x0, x = null, n = 0;
       for (const q of run) { if (edge - q.x1 > h * 0.9 || n >= 5) break; x = q.x0; edge = q.x0; n += q.text.length; }
       if (n >= 2) found.push({ x, y: cy(w) });
     }
-    const x = median(found.map((f) => f.x));
+    const club = P.club(words);
+    const x = club ? club.x : median(found.map((f) => f.x));
     const names = found.sort((a, b) => a.y - b.y);
-    if (names.length < 2) return null;
-    const diffs = names.slice(1).map((f, i) => f.y - names[i].y).filter((d) => d > 12).sort((a, b) => a - b);
-    if (!diffs.length) return null;
-    const unit = diffs[Math.floor(diffs.length / 4)];
-    let pitch = median(diffs.map((d) => d / Math.max(1, Math.round(d / unit))));
-    // 연도가 없는 이름이 섞이면 간격이 두 배로 잡힐 수 있어 숫자 줄 간격으로 바로잡는다
-    const nl = P.lines(words.filter((w) => NUMERIC.test(w.text) && /\d/.test(w.text) && w.x0 > x + 60)).filter((l) => l.words.length >= 2 && l.cy > names[0].y - 10).map((l) => l.cy);
-    const nd = median(nl.slice(1).map((y, i) => y - nl[i]).filter((d) => d > 20));
-    if (nd && Math.round(pitch / nd) >= 2) pitch /= Math.round(pitch / nd);
+    let pitch = club ? club.pitch : 0;
+    if (!club) {
+      if (names.length < 2) return null;
+      const diffs = names.slice(1).map((f, i) => f.y - names[i].y).filter((d) => d > 12).sort((a, b) => a - b);
+      if (!diffs.length) return null;
+      const unit = diffs[Math.floor(diffs.length / 4)];
+      pitch = median(diffs.map((d) => d / Math.max(1, Math.round(d / unit))));
+      // 연도가 없는 이름이 섞이면 간격이 두 배로 잡힐 수 있어 숫자 줄 간격으로 바로잡는다
+      const nl = P.lines(words.filter((w) => NUMERIC.test(w.text) && /\d/.test(w.text) && w.x0 > x + 60)).filter((l) => l.words.length >= 2 && l.cy > names[0].y - 10).map((l) => l.cy);
+      const nd = median(nl.slice(1).map((y, i) => y - nl[i]).filter((d) => d > 20));
+      if (nd && Math.round(pitch / nd) >= 2) pitch /= Math.round(pitch / nd);
+    }
     const on = names.filter((f) => Math.abs(f.x - x) < pitch * 0.35);
-    if (on.length < 2) return null;
+    if (!club && on.length < 2) return null;
 
     const nums = words.filter((w) => NUMERIC.test(w.text) && /\d/.test(w.text) && w.x0 > x + pitch * 1.6 && w.x1 < x + pitch * 6.6);
     const lines = P.lines(nums).map((l) => ({ y: median(l.words.map(cy)), n: l.words.length, len: l.words.reduce((s, w) => s + w.text.length, 0) }));
     const near = (y, tol) => lines.filter((l) => Math.abs(l.y - y) < pitch * tol).sort((a, b) => b.n - a.n)[0];
-    const off = median(on.map((f) => near(f.y + pitch * 0.16, 0.25)).map((l, i) => (l ? l.y - on[i].y : pitch * 0.16)));
-    const ys = [on[0].y + off];
-    for (const f of on.slice(1)) {
-      const steps = Math.round((f.y + off - ys[ys.length - 1]) / pitch), from = ys[ys.length - 1];
-      for (let i = 1; i <= steps; i++) ys.push(from + ((f.y + off - from) * i) / steps);
+    let ys;
+    if (club) ys = club.rows.map((y) => { const l = near(y, 0.12); return l && l.n >= 2 ? l.y : y; });
+    else {
+      const off = median(on.map((f) => near(f.y + pitch * 0.16, 0.25)).map((l, i) => (l ? l.y - on[i].y : pitch * 0.16)));
+      ys = [on[0].y + off];
+      for (const f of on.slice(1)) {
+        const steps = Math.round((f.y + off - ys[ys.length - 1]) / pitch), from = ys[ys.length - 1];
+        for (let i = 1; i <= steps; i++) ys.push(from + ((f.y + off - from) * i) / steps);
+      }
     }
     const named = (y) => words.filter((w) => HANGUL.test(w.text) && w.x0 > x - pitch * 0.2 && w.x1 < x + pitch * 1.6 && Math.abs(cy(w) - y) < pitch * 0.3).map((w) => w.text).join('').length >= 3;
     for (;;) {
       const y = ys[ys.length - 1] + pitch, l = near(y, 0.3);
       if (l) ys.push(l.y); else if (named(y)) ys.push(y); else break;
     }
+    // 위로 올라가며 남은 선수 줄과 구단 합계 줄을 찾는다. 선수 줄은 이름(위)과 구단명(아래) 두 줄이고, 합계 줄은 구단명이 가운데 한 줄이다
     const up = [];
-    for (let l; (l = near((up[0] ?? ys[0]) - pitch * 1.03, 0.3)) && l.n >= 2 && l.len >= 4; ) up.unshift(l.y); // 머리글 글자가 숫자 하나로 잘못 읽힌 줄은 제외
-    // 맨 위 줄은 구단 합계. 그 아래로 이름을 못 읽은 선수 줄이 끼어 있을 수 있다
     let team = null;
-    if (up.length) {
-      const has = (y, lo, hi) => words.some((w) => HANGUL.test(w.text) && cx(w) > x - pitch * 0.4 && cx(w) < x + pitch * 1.6 && cy(w) - y > pitch * lo && cy(w) - y < pitch * hi);
-      // 선수 쪽에서 위로 올라가며 처음 만나는 '이름이 가운데 있는 줄'이 구단 합계다. 그 위는 머리글(K/9, BB/9)이 숫자로 읽힌 줄
-      for (let i = up.length - 1; i >= 0; i--) if (has(up[i], -0.07, 0.07) || !has(up[i], -0.35, -0.08) || !has(up[i], 0.1, 0.32)) { team = up[i]; up.splice(0, i + 1); break; }
+    const has = (y, lo, hi) => words.some((w) => HANGUL.test(w.text) && cx(w) > x - pitch * 0.4 && cx(w) < x + pitch * 1.6 && cy(w) - y > pitch * lo && cy(w) - y < pitch * hi);
+    const center = (y) => has(y, -0.07, 0.07), player = (y) => has(y, 0.1, 0.32) && !center(y);
+    const head = (y) => words.some((w) => /^[선션서]?수$|^[선션]$|순위/.test(w.text) && Math.abs(cy(w) - y) < pitch * 0.2);
+    const line = (y) => { const l = near(y, 0.3); return l && l.n >= 2 && l.len >= 4 ? l.y : null; }; // 머리글 글자가 숫자 하나로 잘못 읽힌 줄은 제외
+    for (;;) {
+      const y0 = up[0] ?? ys[0], hit = line(y0 - pitch * 1.03), y = hit ?? y0 - pitch;
+      if (center(y)) { team = head(y) && up.length ? up.shift() : head(y) ? null : y; break; } // 머리글까지 올라왔으면 그 바로 아래가 합계 줄이다
+      // 0만 있는 줄은 숫자를 통째로 놓치기도 한다. 구단명이 있거나 한 칸 더 위가 표의 줄이면 이 줄도 있는 것으로 본다
+      if (hit === null && !player(y) && !(line(y - pitch) !== null && (center(y - pitch) || player(y - pitch)))) break;
+      up.unshift(y);
     }
+    // 구단명을 못 읽었으면, 그 위로 선수 줄이 하나도 없는 첫 줄을 합계로 본다
+    if (team === null) for (let i = up.length - 1; i >= 0; i--) if (!up.slice(0, i + 1).some(player)) { team = up[i]; up.splice(0, i + 1); break; }
     let guess = false;
     if (team === null) { team = (up[0] ?? ys[0]) - pitch * 0.975; guess = true; } // 못 읽었으면 있어야 할 자리를 넘겨 준다
     return { x, pitch, team, guess, rows: [...up, ...ys], top: team ?? up[0] ?? ys[0], nums };
@@ -110,6 +151,10 @@
     }
     const anon = fresh.filter((r) => r.name.startsWith('이름 확인'));
     if (anon.length === 1 && gone.length === 1 && grew(anon[0], gone[0])) take(anon[0], gone[0]);
+    // 거꾸로 지난 기록에서 이름을 못 읽었던 선수. 맞는 사람이 한 명뿐이면 저장할 때 지난 기록의 이름을 채운다
+    const lost = gone.filter((q) => q.name.startsWith('이름 확인'));
+    const fit = lost.length === 1 ? fresh.filter((r) => !r.name.startsWith('이름 확인') && grew(r, lost[0])) : [];
+    if (fit.length === 1) fit[0]._was = lost[0].name;
   };
   const labelSim = (text, kind, k) => {
     const t = norm(text); if (!t) return 0;

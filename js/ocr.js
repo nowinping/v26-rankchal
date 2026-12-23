@@ -71,6 +71,17 @@
     return { c, back: (r) => ({ x0: (r.x0 - pad) / s + x, x1: (r.x1 - pad) / s + x, y0: (r.y0 - pad) / s + y, y1: (r.y1 - pad) / s + y }) };
   };
 
+  /* 선수 그림(흰 유니폼)에 이름 첫 글자가 붙은 경우. 글자가 가장 밝으므로 밝은 점만 남긴다 */
+  const bright = (src, b, h) => {
+    const s = h / (b.y1 - b.y0), w = (b.x1 - b.x0) * s, c = canvas(w + 36, h + 36), g = c.getContext('2d', { willReadFrequently: true });
+    g.imageSmoothingQuality = 'high'; g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(src, b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0, 18, 18, w, h);
+    const d = g.getImageData(0, 0, c.width, c.height), a = d.data;
+    for (let i = 0; i < a.length; i += 4) a[i] = a[i + 1] = a[i + 2] = Math.max(0, Math.min(255, (a[i] - 40) * 4.25));
+    g.putImageData(d, 0, 0);
+    return c;
+  };
+
   const wordsOf = (data, back) => (data.words || []).filter((w) => w.text.trim() && w.confidence > 5)
     .map((w) => ({ text: w.text.trim(), conf: w.confidence, ...(back ? back(w.bbox) : { x0: w.bbox.x0, y0: w.bbox.y0, x1: w.bbox.x1, y1: w.bbox.y1 }) }));
 
@@ -104,11 +115,12 @@
     const fits = (r) => r.w + r.l > 0 && pcts.some((q) => Math.abs((r.w / (r.w + r.l)) * 100 - q) <= 0.11);
     // 승률에는 무승부가 안 들어가므로, 승률이 맞고 같은 값이 두 번 나와야 믿는다
     const twice = () => recs.find((r, i) => fits(r) && recs.some((q, j) => j > i && q.w === r.w && q.d === r.d && q.l === r.l));
-    for (const h of [150, 210, 110, 280, 180]) {
+    // 전적 한 줄만 읽는 것이 가장 정확하고, 두 줄을 함께 읽으면 승률까지 얻는다
+    for (const [h, one] of [[70, 1], [110, 1], [150, 0], [50, 1], [210, 0], [110, 0], [280, 0]]) {
       if (twice()) break;
-      const t = await see(0.8, 7.6, -0.95, 0.9, h, '6');
+      const t = one ? await see(0.8, 8.2, -0.92, 0.18, h, '7') : await see(0.8, 8.2, -0.95, 0.9, h, '6');
       pctOf(t);
-      const m = t.match(/(\d{1,4})승\D{0,2}(?:(\d{1,4})무\D{0,2})?(\d{1,4})패/);
+      const m = t.match(/(\d{1,4})[승숭슝]\D{0,2}(?:(\d{1,4})무\D{0,2})?(\d{1,4})패/);
       if (m) recs.push({ w: +m[1], d: m[2] ? +m[2] : 0, l: +m[3] });
     }
     if (!recs.length) return null;
@@ -121,7 +133,7 @@
     for (const h of [70, 110]) {
       const t = await see(-2.7, 0.9, -2.8, -1.5, h, '7'); seen.push(t);
       ranks.push(num(t, /^\D{0,2}(\d[\d,.]*)/));
-      pts.push(num(await see(1.5, 7.6, -3.7, -1.35, h, '7'), /(\d[\d,.]*\d)/));
+      pts.push(num(await see(1.5, 8.2, -3.7, -1.35, h, '7'), /(\d[\d,.]*\d)/));
     }
     const all = [...ranks, first ? first.rank : null], short = all.map((r) => (r && all.includes(Math.floor(r / 10)) ? Math.floor(r / 10) : r)); // 뒤의 '위'가 9 같은 숫자로 읽힌 경우
     const out = { w: rec.w, d: rec.d, l: rec.l, pts: vote([...pts, first ? first.pts : null]) ?? null, rank: vote(short) ?? null, total: first ? first.total : P.total(words) };
@@ -159,9 +171,9 @@
     const rowOf = (i) => Object.fromEntries(cs.cols.map(({ k, x }) => {
       const j = spots.findIndex((s) => s.x === x), type = RC.FIELDS[cs.kind][k].type;
       const r = G.read(inks[i][j], CHARS[type]);
-      if (!r) return [k, type === 'pct' ? { v: null, ok: true, conf: 100, alts: [] } : { v: null, ok: false, conf: 0, alts: [] }]; // 도루 성공률은 시도가 없으면 "-"
+      if (!r) return [k, type === 'pct' || k === 'kbb' || k === 'bbk' ? { v: null, ok: true, conf: 100, alts: [] } : { v: null, ok: false, conf: 0, alts: [] }]; // 도루 시도, 볼넷, 삼진이 없으면 "-"로 나온다
       const c = P.cell(r.text, type, i === 0);
-      if (type === 'pct' && c.v === null) return [k, { v: null, ok: true, conf: 100, alts: [] }];
+      if (type === 'pct' && (c.v === null || !/\./.test(r.text) && r.text.length < 3)) return [k, { v: null, ok: true, conf: 100, alts: [] }];
       return [k, { ...c, conf: r.conf, alts: [c.v] }];
     }));
     const rows = [];
@@ -174,7 +186,13 @@
       if (!n || !n.year || n.name.split("'")[0].length < 3) {
         const box = crop(img, { x0: g.x - p * 0.05, x1: g.x + p * 1.45, y0: y - p * 0.31, y1: y - p * 0.01 }, 60);
         const m = box && P.name((await ocr(box.c, '7')).text);
-        if (m && (!n || (m.year && !n.year) || (m.year === n.year && m.name.length > n.name.length))) n = m;
+const full = (q) => q && q.name.split("'")[0].length >= 3;
+        if (!(m && m.year) && !(full(m) && full(n) && m.name === n.name)) {
+          const list = [n, m];
+          for (const h of [60, 90]) list.push(P.name((await ocr(bright(img, { x0: g.x, x1: g.x + p * 1.1, y0: y - p * 0.31, y1: y - p * 0.01 }, h), '7')).text));
+          const ok = list.filter(full), cnt = (q) => ok.filter((r) => r.name === q.name).length;
+          n = ok.sort((q, r) => r.year - q.year || cnt(r) - cnt(q))[0] || list.filter(Boolean)[0] || null;
+        } else n = m;
       }
       rows.push({ name: n ? n.name : '', v });
     }

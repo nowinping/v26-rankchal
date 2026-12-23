@@ -7,8 +7,8 @@
 
   RC.shareImage = async ({ team, season, an, a, b, sample }) => {
     if (document.fonts) await Promise.all([500, 700, 800].map((w) => document.fonts.load(`${w} 30px "Pretendard Variable"`, '가A1'))).catch(() => {});
-    const cmp = b ? S.compare(a, b) : [];
-    const list = b ? cmp : [...a.bat].filter((p) => S.num(p.ops)).sort((x, y) => y.ops - x.ops).map((p) => ({ name: p.name, a: p.ops, level: p.level }));
+    const cmp = b ? S.compare(a, b) : [], tough = b ? S.tough(a, b).bat : [];
+    const list = b ? tough : [...a.bat].filter((p) => S.num(p.ops)).sort((x, y) => y.ops - x.ops).map((p) => ({ name: p.name, a: p.ops, level: p.level }));
     const rows = list.slice(0, 12);
     const hi = S.highlights(an.total, cmp);
     const W = 1080, M = 56, rowH = 58;
@@ -52,7 +52,7 @@
       y += 60;
     }
     y += 24; rule(y); y += 46;
-    T(b ? '선수별 OPS 유지율' : '선수별 OPS', M, y, 30, { w: 700 });
+    T(b ? '강한 상대에게 버틴 타자' : '선수별 OPS', M, y, 30, { w: 700 });
     if (b) {
       box(560, y - 9, 18, 18, C.a, 9); T(a.label, 588, y, 26, { c: C.sub });
       box(740, y - 9, 18, 18, C.b, 9); T(b.label, 768, y, 26, { c: C.sub });
@@ -80,7 +80,7 @@
       T(h.name, x + 22, yy + 60, 32, { w: 700, max: 230 });
       T(h.v, x + w - 22, yy + 58, 28, { w: 700, al: 'right' });
     });
-    T('컴프야V26 랭챌 분석기 (비공식) · 누적 기록 차감 계산 · 요일이 상대 난도를 뜻하지는 않아요', M, H - 46, 22, { c: C.sub });
+    T('컴프야V26 랭챌 분석기 (비공식) · 전날 점수로 매칭되어 뒤 구간일수록 강한 상대', M, H - 46, 22, { c: C.sub });
     return new Promise((ok) => cv.toBlob(ok, 'image/png'));
   };
 })();
