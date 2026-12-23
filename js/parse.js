@@ -23,7 +23,7 @@
   /* ---------- 선수 이름: 이정후'22, 김민수S'22, 최창호 ---------- */
   const NAME = /([가-힣]{2,5})([A-Z])?(?:['’‘`´"”“*]{0,2}(\d{2})(?!\d))?/;
   P.name = (text) => {
-    const m = String(text).replace(/\s/g, '').match(NAME);
+    const m = String(text).replace(/\s/g, '').replace(/([가-힣])5(?=['’‘`´"”“*]\d{2}(?!\d))/, '$1S').match(NAME); // 김민수S'22의 S는 5로 읽히곤 한다
     return m ? { name: m[1] + (m[2] || '') + (m[3] ? `'${m[3]}` : ''), year: !!m[3] } : null;
   };
 
@@ -111,6 +111,25 @@
     const center = (y) => has(y, -0.07, 0.07), player = (y) => has(y, 0.1, 0.32) && !center(y);
     const head = (y) => words.some((w) => /^[선션서]?수$|^[선션]$|순위/.test(w.text) && Math.abs(cy(w) - y) < pitch * 0.2);
     const line = (y) => { const l = near(y, 0.3); return l && l.n >= 2 && l.len >= 4 ? l.y : null; }; // 머리글 글자가 숫자 하나로 잘못 읽힌 줄은 제외
+    // 합계 줄은 머리글 바로 아래에 고정돼 있고 선수 줄만 스크롤된다. 머리글이 한 칸 위에 있는 숫자 줄이 합계 줄이다
+    const titled = (y) => { // 이름 칸의 "수"는 선수 이름(김민수)일 수도 있어, 숫자 열 위의 지표 이름을 꼭 본다
+      const n = words.filter((w) => /[가-힣A-Z]/.test(w.text) && w.text.length > 1 && cx(w) > x + pitch * 1.8 && cx(w) < x + pitch * 6.2 && Math.abs(cy(w) - y) < pitch * 0.2).length;
+      return n >= 2 || (n === 1 && head(y));
+    };
+    // 구단명이 가운데 있는 줄이 먼저다. 못 읽었으면, 위쪽 탭 글자에 걸린 줄이 있을 수 있어 가장 아래 줄을 고른다
+    const under = lines.filter((l) => l.n >= 2 && l.len >= 4 && titled(l.y - pitch)).sort((a, b) => b.y - a.y);
+    const fixed = under.find((l) => center(l.y) && !head(l.y)) || under[0];
+    if (fixed) {
+      const open = fixed.y + pitch * 0.62; // 이보다 위에 있는 선수 줄은 숫자가 합계 줄 밑에 가려진다
+      ys = ys.filter((y) => y > open);
+      while (ys.length) {
+        const y = (near(ys[0] - pitch, 0.2) || { y: ys[0] - pitch }).y;
+        if (y <= open) break;
+        ys.unshift(y);
+      }
+      if (ys.length) return { x, pitch, team: fixed.y, guess: false, rows: ys, top: fixed.y, nums };
+      return null;
+    }
     for (;;) {
       const y0 = up[0] ?? ys[0], hit = line(y0 - pitch * 1.03), y = hit ?? y0 - pitch;
       if (center(y)) { team = head(y) && up.length ? up.shift() : head(y) ? null : y; break; } // 머리글까지 올라왔으면 그 바로 아래가 합계 줄이다
@@ -247,10 +266,35 @@
     return { v: +t / 10 ** dp, ok: t.length === dp + 1 };
   };
 
+  /* 압축파일이나 폴더 이름의 날짜. "12월 14-20일"은 20일까지로 본다. 반환: { date } 또는 { day: 0~6 } */
+  P.dateHint = (name, now = new Date()) => {
+    const t = String(name), make = (y, m, d) => { const q = new Date(y, m - 1, d); return q.getMonth() === m - 1 && q <= now ? RC.stats.toIso(q) : null; };
+    const near = (m, d) => make(now.getFullYear(), m, d) || make(now.getFullYear() - 1, m, d);
+    let m = t.match(/(\d{1,2})\s*월\s*(\d{1,2})\s*일?(?:\s*[-~]\s*(?:(\d{1,2})\s*월\s*)?(\d{1,2}))?/);
+    if (m) { const date = near(+(m[3] || m[1]), +(m[4] || m[2])); if (date) return { date }; }
+    if (!/kakaotalk/i.test(t)) { // 카카오톡 파일 이름의 날짜는 받은 날이다
+      const all = [...t.matchAll(/(20\d\d)[-._]?(\d\d)[-._]?(\d\d)(?!\d)/g)].pop(), date = all && make(+all[1], +all[2], +all[3]);
+      if (date) return { date };
+      m = t.match(/(?:^|[^\d.])(\d{1,2})[-._](\d{1,2})(?![\d])/);
+      if (m) { const q = near(+m[1], +m[2]); if (q) return { date: q }; }
+    }
+    m = t.match(/([월화수목금토일])요일/);
+    return m ? { day: RC.DAYS.indexOf(m[1]) } : null;
+  };
+
   /* ---------- 로비 ---------- */
   P.total = (words) => {
     const m = P.lines(words).map((l) => l.words.map((w) => w.text).join('')).join('\n').match(/통합랭킹[^\d\n]{0,6}(\d[\d,.]*)위/);
     return m ? +m[1].replace(/\D/g, '') : null;
+  };
+  /* "시즌 기간 12.14 08:00 ~ 12.21 00:00"에서 시즌이 시작한 월요일을 찾는다. 연도는 안 나오므로, 그날이 월요일인 가장 가까운 지난해까지만 본다 */
+  P.period = (text, now = new Date()) => {
+    const flat = String(text).replace(/\s/g, '').replace(/[Oo]/g, '0');
+    for (const [re, back] of [[/(\d{1,2})[.,](\d{2})0?8:?00/g, 0], [/~(\d{1,2})[.,](\d{2})00:?00/g, 7]]) for (const m of flat.matchAll(re)) for (const y of [now.getFullYear(), now.getFullYear() - 1]) {
+      const d = new Date(y, +m[1] - 1, +m[2] - back);
+      if (+m[1] >= 1 && +m[1] <= 12 && d.getDay() === 1 && d <= now && now - d < 340 * 864e5) return RC.stats.toIso(d);
+    }
+    return null;
   };
   P.lobby = (words) => {
     const flat = P.lines(words).map((l) => l.words.map((w) => w.text).join('')).join('\n');
@@ -304,8 +348,8 @@
       ts.forEach((t) => {
         t.rows.forEach((r) => {
           const name = r.name ? alias.get(r.name) || r.name : `이름 확인 ${++anon}`;
-          if (!players.has(name)) players.set(name, { name, _c: {} });
-          t.fields.forEach((k) => put(players.get(name), k, r.v[k]));
+          if (!players.has(name)) players.set(name, { name, _c: {}, _face: { at: r.at, s: t.src } });
+          t.fields.forEach((k) => put(players.get(name), k, { ...r.v[k], s: t.src }));
         });
         if (t.team) t.fields.forEach((k) => put(team, k, t.team[k]));
       });
@@ -316,8 +360,8 @@
         if (fit.length === 1) { Object.assign(fit[0]._c, a._c); players.delete(n); }
       }
       out[kind] = [...players.values()].map((p) => {
-        const q = { name: p.name, _low: {}, _alts: {} };
-        for (const [k, c] of Object.entries(p._c)) { q[k] = c.v; q._alts[k] = c.alts || []; if (c.clash || !c.ok || c.conf < 70) q._low[k] = true; }
+        const q = { name: p.name, _low: {}, _alts: {}, _at: {}, _face: p._face };
+        for (const [k, c] of Object.entries(p._c)) { q[k] = c.v; q._alts[k] = c.alts || []; if (c.at) q._at[k] = { at: c.at, s: c.s }; if (c.clash || !c.ok || c.conf < 70) q._low[k] = true; }
         return q;
       });
       for (const [k, c] of Object.entries(team._c)) if (c.v !== null && c.ok && c.conf >= 60) out.team[kind][k] = c.v;

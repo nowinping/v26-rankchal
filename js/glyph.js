@@ -48,27 +48,39 @@
     const { v, W } = cell, set = T.filter((t) => allow.includes(t.ch));
     let best = null;
     const h = set[0].h, mid = Math.round((H - h) / 2);
+    // 글자 높이 밖에 잉크가 적은 자리부터 본다. 이미 찾은 답보다 나을 수 없으면 바로 그만두므로 결과는 전부 해 본 것과 같다
+    const line = new Float32Array(H), sq = new Float32Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const q = v[y * W + x] ** 2; sq[y * W + x] = q; line[y] += q; }
+    const total = line.reduce((a, q) => a + q, 0), tries = [];
     for (let dy = -5; dy <= 5; dy++) {
       const top = mid + dy;
       if (top < 0 || top + h > H) continue;
-      const blank = new Float32Array(W);
-      let outside = 0, total = 0;
-      for (let x = 0; x < W; x++) for (let y = 0; y < H; y++) { const q = v[y * W + x] ** 2; total += q; if (y >= top && y < top + h) blank[x] += q; else outside += q; }
+      let outside = 0;
+      for (let y = 0; y < H; y++) if (y < top || y >= top + h) outside += line[y];
+      tries.push({ top, outside });
+    }
+    tries.sort((a, b) => a.outside - b.outside);
+    for (const { top, outside } of tries) {
+      if (best && outside >= best.c) break;
+      const limit = best ? best.c - outside : Infinity, blank = new Float32Array(W);
+      for (let y = top; y < top + h; y++) for (let x = 0; x < W; x++) blank[x] += sq[y * W + x];
       const cost = new Float32Array(W + 1).fill(Infinity), from = new Array(W + 1);
       cost[0] = 0;
       for (let x = 0; x < W; x++) {
+        if (cost[x] >= limit) continue;
         if (cost[x] + blank[x] < cost[x + 1]) { cost[x + 1] = cost[x] + blank[x]; from[x + 1] = { x, ch: '' }; }
         if (blank[x] < 0.15 && (blank[x + 1] || 0) < 0.15) continue; // 빈 곳에서는 글자를 시작하지 않는다
         for (const t of set) {
-          if (x + t.w > W) continue;
-          let e = 1.2;
-          for (let j = 0; j < h; j++) for (let i = 0; i < t.w; i++) { const q = v[(top + j) * W + x + i] - t.v[j * t.w + i]; e += q * q; }
           const n = x + t.w;
-          if (cost[x] + e < cost[n]) { cost[n] = cost[x] + e; from[n] = { x, ch: t.ch }; }
+          if (n > W) continue;
+          const stop = Math.min(cost[n], limit) - cost[x];
+          let e = 1.2;
+          for (let j = 0; j < h && e < stop; j++) for (let i = 0, a = (top + j) * W + x, b = j * t.w; i < t.w; i++) { const q = v[a + i] - t.v[b + i]; e += q * q; }
+          if (e < stop) { cost[n] = cost[x] + e; from[n] = { x, ch: t.ch }; }
         }
       }
       const c = cost[W] + outside;
-      if (!best || c < best.c) {
+      if (cost[W] < Infinity && (!best || c < best.c)) {
         const out = []; let x = W, gap = 0;
         while (x > 0) { const f = from[x]; if (f.ch) { if (gap > 9 && out.length) out.unshift(' '); out.unshift(f.ch); gap = 0; } else gap++; x = f.x; }
         best = { c, total, text: out.join('') };

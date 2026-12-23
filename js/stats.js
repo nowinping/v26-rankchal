@@ -259,7 +259,7 @@
       if (has('avg', 'h', 'ab') && p.ab > 0 && !near(p.avg, p.h / p.ab, 0.0011)) flag(['avg', 'h', 'ab'], `안타÷타수(${(p.h / p.ab).toFixed(3)})가 타율과 달라요`);
       if (has('slg', 'h', 'ab', 'd2', 'd3', 'hr') && p.ab > 0) {
         const s = (p.h + p.d2 + 2 * p.d3 + 3 * p.hr) / p.ab;
-        if (!near(p.slg, s, 0.0011)) flag(['slg', 'd2', 'd3', 'hr'], `안타 종류로 계산한 장타율(${s.toFixed(3)})과 달라요`);
+        if (!near(p.slg, s, 0.0011)) flag(['slg', 'h', 'd2', 'd3', 'hr'], `안타 종류로 계산한 장타율(${s.toFixed(3)})과 달라요`);
       }
       if (has('ops', 'obp', 'slg') && !near(p.ops, p.obp + p.slg, 0.0021)) flag(['ops', 'obp', 'slg'], '출루율+장타율이 OPS와 달라요');
       if (has('obp', 'h', 'ab', 'bb', 'hbp', 'sf')) {

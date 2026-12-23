@@ -12,8 +12,17 @@
     document.head.appendChild(s);
   });
 
+  /* 캔버스를 그대로 넘기면 엔진이 PNG로 바꾸는데, 브라우저는 그 일을 한가할 때까지 미뤄서 다른 창을 보고 있으면 몇십 초씩 밀린다.
+     흑백 원본(PGM)으로 바로 넘긴다 */
+  const gray = (c) => {
+    const a = c.getContext('2d').getImageData(0, 0, c.width, c.height).data, head = new TextEncoder().encode(`P5\n${c.width} ${c.height}\n255\n`), out = new Uint8Array(head.length + c.width * c.height);
+    out.set(head);
+    for (let i = 0, j = head.length; i < a.length; i += 4) out[j++] = a[i];
+    return new Blob([out]);
+  };
   // 글자(이름·머리글)는 Tesseract, 숫자는 게임 글꼴 전용 판독기(glyph.js)가 맡는다
-  O.size = (navigator.hardwareConcurrency || 2) >= 4 && (navigator.deviceMemory || 4) >= 4 ? 2 : 1;
+  const cores = navigator.hardwareConcurrency || 2, mem = navigator.deviceMemory || 4;
+  O.size = cores >= 8 && mem >= 8 && !matchMedia('(pointer: coarse)').matches ? 3 : cores >= 4 && mem >= 4 ? 2 : 1; // 휴대폰은 메모리가 빠듯해 둘까지만
   O.init = () => {
     if (!ready) ready = (async () => {
       if (!window.Tesseract) await script(SRC);
@@ -22,7 +31,7 @@
         let mode = '';
         return async (img, psm) => {
           if (mode !== psm) { await w.setParameters({ tessedit_pageseg_mode: psm, user_defined_dpi: '300' }); mode = psm; }
-          return (await w.recognize(img)).data;
+          return (await w.recognize(gray(img))).data;
         };
       }));
     })().catch((e) => { ready = null; throw e; });
@@ -85,10 +94,47 @@
   const wordsOf = (data, back) => (data.words || []).filter((w) => w.text.trim() && w.confidence > 5)
     .map((w) => ({ text: w.text.trim(), conf: w.confidence, ...(back ? back(w.bbox) : { x0: w.bbox.x0, y0: w.bbox.y0, x1: w.bbox.x1, y1: w.bbox.y1 }) }));
 
+  /* 같은 기기로 찍은 사진은 표가 늘 같은 자리에 있고 옆으로만 밀린다. 한 번 찾은 자리를 기억해 두면
+     화면 전체를 다시 훑지 않아도 된다. 숫자가 그 자리에서 또렷하게 읽힐 때만 쓰고, 아니면 처음부터 다시 찾는다 */
+  const seen = [];
+  const shift = (img, k) => {
+    const { g, step } = k, p = g.pitch, W = 390, N = 36, S = (step / p) * 100, x0 = g.x + p * 2.05, sum = new Float32Array(W);
+    const c = canvas(W, N), q = c.getContext('2d', { willReadFrequently: true });
+    for (const y of [g.team, ...g.rows.slice(0, -1)]) {
+      q.fillRect(0, 0, W, N); q.drawImage(img, x0, y - p * 0.18, p * 3.9, p * 0.36, 0, 0, W, N);
+      const a = q.getImageData(0, 0, W, N).data;
+      for (let x = 0; x < W; x++) { let lo = 255, hi = 0; for (let j = 0; j < N; j++) { const v = a[(j * W + x) * 4]; if (v < lo) lo = v; if (v > hi) hi = v; } if (hi - lo > 40) sum[x] += hi - lo; }
+    }
+    // 숫자는 열 가운데에 맞춰져 있다. 가운데에서 떨어진 정도가 가장 작은 자리가 열의 위치다
+    let best = 0, low = Infinity;
+    for (let f = 0; f < S; f++) { let s = 0; for (let x = 0; x < W; x++) { const d = ((((x - f + S / 2) % S) + S) % S) - S / 2; s += sum[x] * d * d; } if (s < low) { low = s; best = f; } }
+    const out = [];
+    for (let f = best; f <= W; f += S) { const x = x0 + (f / 100) * p; if (x >= g.x + p * 2.1 && x <= g.x + p * 5.95) out.push({ x, texts: [] }); }
+    return out;
+  };
+
+  /* 이름 칸의 생김새가 앞에서 본 것과 똑같으면 그 이름을 쓴다. 크기를 바꿔 여러 번 읽고 가장 많이 나온 이름으로 정한다 */
+  const faces = [];
+  const face = (c) => {
+    const t = canvas(96, 24), q = t.getContext('2d', { willReadFrequently: true });
+    q.imageSmoothingQuality = 'high'; q.drawImage(c, 0, 0, 96, 24);
+    const a = q.getImageData(0, 0, 96, 24).data, v = new Uint8Array(96 * 24);
+    for (let i = 0; i < v.length; i++) v[i] = a[i * 4];
+    // 박병호'15와 박병호'18처럼 숫자 하나만 다를 수 있어서, 글자 하나 너비마다 따로 견준다
+    let f = faces.find((k) => { for (let x = 0; x < 96; x += 6) { let s = 0; for (let y = 0; y < 24; y++) for (let i = x; i < x + 6; i++) s += Math.abs(k.v[y * 96 + i] - v[y * 96 + i]); if (s > 144 * 9) return false; } return true; });
+    if (!f) { f = { v, n: new Map(), t: 0 }; faces.push(f); if (faces.length > 400) faces.shift(); }
+    return f;
+  };
+  const best = (f) => { const l = [...f.n].map(([n, c]) => ({ n, s: c + (n.includes("'") ? 1.5 : 0) })).sort((a, b) => b.s - a.s); return l[0] ? l[0].n : null; };
+
   /* 반환: { type:'lobby'|'table'|'unknown', ... } slot: 동시에 읽을 때 쓸 엔진 번호 */
   O.read = async (file, forcedId, slot = 0) => {
     const ocr = (await O.init())[slot % O.size];
     const img = await O.prepare(file);
+    if (!forcedId) for (const k of seen.filter((q) => q.w === img.width && q.h === img.height)) {
+      const table = await O.table(img, [], null, ocr, k);
+      if (table) return { type: 'table', table };
+    }
     const words = wordsOf(await ocr(img, '11'));
     const table = forcedId === 'L' ? null : await O.table(img, words, forcedId ? RC.screenById(forcedId) : null, ocr);
     if (table) return { type: 'table', table };
@@ -138,19 +184,37 @@
     const all = [...ranks, first ? first.rank : null], short = all.map((r) => (r && all.includes(Math.floor(r / 10)) ? Math.floor(r / 10) : r)); // 뒤의 '위'가 9 같은 숫자로 읽힌 경우
     const out = { w: rec.w, d: rec.d, l: rec.l, pts: vote([...pts, first ? first.pts : null]) ?? null, rank: vote(short) ?? null, total: first ? first.total : P.total(words) };
     if (!good) out.warn = true;
+    let week = P.period(P.lines(words).map((l) => l.words.map((w) => w.text).join('')).join('\n'));
+    for (const h of [60, 90]) if (!week) week = P.period(await see(-10, 0.3, -8.1, -6.3, h, '7'));
+    if (week) out.week = week;
     O.debugLobby = { near, seen, recs, pcts, ranks, pts, first };
     return out;
   };
   const CHARS = { int: '0123456789', r3: '0123456789.', r2: '0123456789.', pct: '0123456789.%', ip: '0123456789/' };
-  O.table = async (img, words, forced, ocr) => {
-    const P = RC.parse, G = RC.glyph, g = P.grid(words);
+  O.table = async (img, words, forced, ocr, k) => {
+    const P = RC.parse, G = RC.glyph, g = k ? { ...k.g, rows: [...k.g.rows] } : P.grid(words);
     if (!g) return null;
-    const p = g.pitch, spots = P.colSpots(g);
+    const p = g.pitch;
+    let spots = k ? shift(img, k) : P.colSpots(g);
     if (spots.length < 2) return null;
-    const ys = [g.team, ...g.rows], half = Math.min(0.5, (spots[1].x - spots[0].x) / p / 2);
+    const half = Math.min(0.5, (spots[1].x - spots[0].x) / p / 2), ALL = '0123456789./%';
     // 숫자를 먼저 읽는다. 소수·정수·분수 같은 생김새가 어떤 지표인지 알려 주는 단서가 된다
-    const inks = ys.map((y) => spots.map((s) => G.ink(img, s.x, y, p, half)));
-    const raw = inks.map((r) => r.map((k) => G.read(k, '0123456789./%')));
+    const inkRow = (y) => spots.map((s) => G.ink(img, s.x, y, p, half)), readRow = (r) => r.map((c) => G.read(c, ALL));
+    let inks, raw;
+    if (k) {
+      const clear = (r) => r.filter((q) => q && q.conf >= 72).length >= Math.max(2, spots.length - 1);
+      inks = [inkRow(g.team)]; raw = [readRow(inks[0])];
+      if (!clear(raw[0])) return null;
+      const rows = [];
+      for (let i = 0; ; i++) {
+        const y = i < g.rows.length ? g.rows[i] : rows[rows.length - 1] + p; // 투수가 더 많은 날일 수도 있어 아래로 더 본다
+        if (y + p * 0.2 > img.height) break;
+        const ink = inkRow(y), r = readRow(ink);
+        if (!clear(r)) { if (i < Math.min(8, g.rows.length - 1)) return null; break; }
+        rows.push(y); inks.push(ink); raw.push(r);
+      }
+      g.rows = rows;
+    } else { inks = [g.team, ...g.rows].map(inkRow); raw = inks.map(readRow); }
     spots.forEach((s, j) => { s.texts = raw.slice(1).map((r) => r[j]).filter((q) => q && q.conf >= 60).map((q) => q.text.replace(/ (?!\d\/)/g, '')); if (s.texts.length > 1) s.guess = false; });
 
     const hy = { y0: g.team - p * 1.36, y1: g.team - p * 0.6 };
@@ -168,13 +232,14 @@
     O.debug = { grid: g, spots, heads, cs };
     if (!cs || !cs.cols.length) return null;
 
+    const ys = [g.team, ...g.rows];
     const rowOf = (i) => Object.fromEntries(cs.cols.map(({ k, x }) => {
       const j = spots.findIndex((s) => s.x === x), type = RC.FIELDS[cs.kind][k].type;
-      const r = G.read(inks[i][j], CHARS[type]);
-      if (!r) return [k, type === 'pct' || k === 'kbb' || k === 'bbk' ? { v: null, ok: true, conf: 100, alts: [] } : { v: null, ok: false, conf: 0, alts: [] }]; // 도루 시도, 볼넷, 삼진이 없으면 "-"로 나온다
+      const w = raw[i][j], r = w && [...w.text].every((c) => c === ' ' || CHARS[type].includes(c)) ? w : G.read(inks[i][j], CHARS[type]); // 이미 그 지표에 쓰는 글자로만 읽혔으면 다시 읽어도 같다
+      if (!r) return [k, type === 'pct' || k === 'kbb' || k === 'bbk' ? { v: null, ok: true, conf: 100, alts: [] } : { v: null, ok: false, conf: 0, alts: [], at: [x, ys[i], p, img.width] }]; // 도루 시도, 볼넷, 삼진이 없으면 "-"로 나온다
       const c = P.cell(r.text, type, i === 0);
       if (type === 'pct' && (c.v === null || !/\./.test(r.text) && r.text.length < 3)) return [k, { v: null, ok: true, conf: 100, alts: [] }];
-      return [k, { ...c, conf: r.conf, alts: [c.v] }];
+      return [k, { ...c, conf: r.conf, alts: [c.v], at: [x, ys[i], p, img.width] }];
     }));
     const rows = [];
     for (let i = 0; i < g.rows.length; i++) {
@@ -182,22 +247,33 @@
       // 화면 아래에 걸려 잘린 줄은 버린다. 구단 합계와 차이가 나므로 더 찍으라고 안내하게 된다
       if (i === g.rows.length - 1 && (y + p * 0.2 > img.height || cells.some((c) => !c.ok || c.conf < 72))) break;
       const own = words.filter((w) => w.x0 > g.x - p * 0.12 && w.x1 < g.x + p * 1.6 && (w.y0 + w.y1) / 2 - y > -p * 0.34 && (w.y0 + w.y1) / 2 - y < -p * 0.05).sort((a, b) => a.x0 - b.x0).map((w) => w.text).join('');
-      let n = P.name(own);
-      if (!n || !n.year || n.name.split("'")[0].length < 3) {
-        const box = crop(img, { x0: g.x - p * 0.05, x1: g.x + p * 1.45, y0: y - p * 0.31, y1: y - p * 0.01 }, 60);
-        const m = box && P.name((await ocr(box.c, '7')).text);
-const full = (q) => q && q.name.split("'")[0].length >= 3;
-        if (!(m && m.year) && !(full(m) && full(n) && m.name === n.name)) {
-          const list = [n, m];
-          for (const h of [60, 90]) list.push(P.name((await ocr(bright(img, { x0: g.x, x1: g.x + p * 1.1, y0: y - p * 0.31, y1: y - p * 0.01 }, h), '7')).text));
-          const ok = list.filter(full), cnt = (q) => ok.filter((r) => r.name === q.name).length;
-          n = ok.sort((q, r) => r.year - q.year || cnt(r) - cnt(q))[0] || list.filter(Boolean)[0] || null;
-        } else n = m;
+      const box = crop(img, { x0: g.x - p * 0.05, x1: g.x + p * 1.45, y0: y - p * 0.31, y1: y - p * 0.01 }, 60);
+      if (!box) { const n = P.name(own); rows.push({ name: n ? n.name : '', v, at: [g.x, y, p, img.width] }); continue; }
+      const f = face(box.c), full = (q) => q && (q.year || q.name.length >= 3);
+      if (f.busy) await f.busy; // 다른 사진에서 같은 이름을 읽는 중이면 그 결과를 기다린다
+      if (!f.t || (f.t < 2 && [...f.n.values()].reduce((a, c) => a + c, 0) < 4)) {
+        f.t++;
+        let done; f.busy = new Promise((r) => { done = r; });
+        try {
+        const list = [P.name(own)], low = { x0: g.x - p * 0.05, x1: g.x + p * 1.45, y0: y - p * 0.27, y1: y - p * 0.01 }, tight = { x0: g.x, x1: g.x + p * 1.45, y0: y - p * 0.31, y1: y - p * 0.01 };
+        for (const c of [box.c, () => crop(img, low, 60).c, () => bright(img, tight, 60), () => crop(img, tight, 45).c, () => bright(img, tight, 45)]) {
+          // 세 번 모두 같으면 더 읽지 않는다
+          const ok = list.filter(full); if (ok.length >= 3 && ok.every((q) => q.name === ok[0].name)) break;
+          list.push(P.name((await ocr(typeof c === 'function' ? c() : c, '7')).text));
+        }
+        const ok = list.filter(full);
+        if (ok[0] && ok[0] === list[0] && ok.some((q) => q !== ok[0] && q.name === ok[0].name)) ok.push(ok[0]); // 화면 전체에서 읽은 이름이 조금 더 정확하다
+        for (const q of ok.length ? ok : list.filter(Boolean).slice(0, 1)) f.n.set(q.name, (f.n.get(q.name) || 0) + (ok.length >= 3 && ok.every((r) => r.name === q.name) ? 2 : 1));
+        } finally { f.busy = null; done(); }
       }
-      rows.push({ name: n ? n.name : '', v });
+      rows.push({ name: best(f) || '', v, at: [g.x, y, p, img.width] });
     }
     if (!rows.length) return null;
+    if (!k && !g.guess && g.rows.length >= 6 && !seen.some((q) => q.w === img.width && q.h === img.height && Math.abs(q.g.team - g.team) < p * 0.03 && Math.abs(q.g.rows[0] - g.rows[0]) < p * 0.03)) {
+      seen.unshift({ w: img.width, h: img.height, g, step: (spots[spots.length - 1].x - spots[0].x) / (spots.length - 1) });
+      if (seen.length > 8) seen.pop();
+    }
     const team = rowOf(0), good = Object.values(team).filter((c) => c.ok && c.conf >= 60).length;
-    return { kind: cs.kind, fields: cs.cols.map((c) => c.k), rows, team: good >= cs.cols.length / 2 ? team : null };
+    return { kind: cs.kind, quick: !!k, fields: cs.cols.map((c) => c.k), rows, team: good >= cs.cols.length / 2 ? team : null };
   };
 })();
