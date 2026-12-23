@@ -61,9 +61,9 @@
       <h2>기록실 스크린샷을 한꺼번에 올려 주세요</h2>
       <p class="sub">랭킹 챌린지는 전날 점수로 상대가 잡혀서 뒤로 갈수록 강한 팀을 만나요. 기록을 나눠 넣으면 <b>상대가 강해졌을 때 누가 버티는지</b> 알려 드려요. 매일 한 번이면 가장 정확하고, 화·금·일 세 번도 좋아요.</p>
       ${dayPick(ui.date || guessDate(true))}
-      <label class="drop" id="drop"><input type="file" id="files" accept="image/*" multiple ${ui.busy ? 'disabled' : ''}>
-        <b>${ui.busy ? `읽는 중… ${read}/${ui.shots.length}장` : ui.shots.length ? '사진 더 추가하기' : '사진 고르기'}</b>
-        <span class="sub">${ui.busy ? '처음 한 번은 인식 엔진을 내려받느라 조금 더 걸려요' : '사진은 이 기기 안에서만 읽고, 저장하거나 전송하지 않아요'}</span></label>
+      <label class="drop" id="drop"><input type="file" id="files" accept="image/*,.zip,application/zip" multiple ${ui.busy ? 'disabled' : ''}>
+        <b>${ui.busy ? `읽는 중… ${read}/${ui.shots.length}장` : ui.shots.length ? '사진 더 추가하기' : '사진이나 압축파일(zip) 고르기'}</b>
+        <span class="sub">${ui.busy ? '처음 한 번은 인식 엔진을 내려받느라 조금 더 걸려요' : '압축파일은 하루치씩 올려 주세요. 사진은 이 기기 안에서만 읽고, 저장하거나 전송하지 않아요'}</span></label>
       ${ui.busy ? `<progress max="${ui.shots.length}" value="${read}"></progress>` : ''}
       ${ui.shots.length ? `<div class="shots">${ui.shots.map(shotRow).join('')}</div>` : ''}
       ${ui.shots.length && !ui.busy ? `<div class="row"><button class="btn pri" data-act="review" ${ui.shots.some((s) => s.res) ? '' : 'disabled'}>읽은 숫자 확인하기</button><button class="link" data-act="clearShots">사진 모두 지우기</button></div>` : ''}
@@ -91,8 +91,38 @@
       s.state = 'done';
     } catch (e) { s.state = 'err'; s.err = e.message || '읽지 못했어요.'; s.res = null; }
   };
+  /* 압축파일(zip)에서 사진만 꺼낸다. 브라우저에 들어 있는 압축 풀기 기능을 써서 파일이 밖으로 나가지 않는다 */
+  const isZip = (f) => /\.zip$/i.test(f.name) || /zip/.test(f.type);
+  const unzip = async (file) => {
+    if (file.size > 300e6) throw new Error('압축파일이 너무 커요. 하루치 사진만 묶어 주세요.');
+    const buf = await file.arrayBuffer(), v = new DataView(buf), u8 = new Uint8Array(buf);
+    let e = buf.byteLength - 22;
+    while (e >= 0 && v.getUint32(e, true) !== 0x06054b50) e--;
+    if (e < 0) throw new Error('압축파일을 열 수 없어요. zip 파일인지 확인해 주세요.');
+    const out = [], TYPE = { jpg: 'jpeg', jpeg: 'jpeg', png: 'png', webp: 'webp' };
+    let p = v.getUint32(e + 16, true);
+    for (let i = v.getUint16(e + 10, true); i > 0 && v.getUint32(p, true) === 0x02014b50; i--) {
+      const flag = v.getUint16(p + 8, true), how = v.getUint16(p + 10, true), t = v.getUint16(p + 12, true), d = v.getUint16(p + 14, true);
+      const size = v.getUint32(p + 20, true), full = v.getUint32(p + 24, true), n = v.getUint16(p + 28, true), at = v.getUint32(p + 42, true);
+      const raw = u8.subarray(p + 46, p + 46 + n), path = new TextDecoder(flag & 0x800 ? 'utf-8' : 'euc-kr').decode(raw);
+      p += 46 + n + v.getUint16(p + 30, true) + v.getUint16(p + 32, true);
+      const name = path.split(/[\\/]/).pop(), type = TYPE[(name.match(/\.(\w+)$/) || [])[1]?.toLowerCase()];
+      if (!type || name.startsWith('.') || path.startsWith('__MACOSX')) continue;
+      if (flag & 1) throw new Error('비밀번호가 걸린 압축파일은 열 수 없어요.');
+      if (full > 40e6 || (how !== 0 && how !== 8)) throw new Error('이 압축파일은 풀 수 없어요. 보통 zip으로 다시 묶거나 사진을 직접 올려 주세요.');
+      if (out.length >= 60) throw new Error('사진이 60장을 넘어요. 하루치 사진만 묶어 주세요.');
+      const from = at + 30 + v.getUint16(at + 26, true) + v.getUint16(at + 28, true), part = new Blob([u8.subarray(from, from + size)]);
+      const blob = how ? await new Response(part.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob() : part;
+      out.push(new File([blob], name, { type: `image/${type}`, lastModified: +new Date((d >> 9) + 1980, ((d >> 5) & 15) - 1, d & 31, t >> 11, (t >> 5) & 63) }));
+    }
+    if (!out.length) throw new Error('압축파일 안에 사진이 없어요.');
+    return out;
+  };
   const addFiles = async (files) => {
-    const imgs = [...files].filter((f) => f.type.startsWith('image/'));
+    if (ui.busy) return;
+    const list = [...files], zips = list.filter(isZip), imgs = list.filter((f) => f.type.startsWith('image/'));
+    if (zips.length > 1) return toast('압축파일은 하루치씩 하나만 올려 주세요. 여러 날이 섞이면 요일별로 나눌 수 없어요.');
+    if (zips.length) try { imgs.push(...await unzip(zips[0])); } catch (e) { return toast(/[가-힣]/.test(e.message) ? e.message : '압축파일을 풀지 못했어요. 사진을 직접 올려 주세요.'); }
     if (!imgs.length || ui.busy) return;
     if (ui.sample) ui.sample = null;
     ui.shots.push(...imgs.map((file) => ({ file, url: URL.createObjectURL(file), state: 'wait' })));
@@ -520,5 +550,5 @@
   document.addEventListener('focusin', tip);
   addEventListener('beforeunload', (e) => { if (ui.draft || ui.busy) e.preventDefault(); });
   render();
-  RC._addFiles = addFiles; // 테스트용
+  RC._unzip = unzip; RC._addFiles = addFiles; // 테스트용
 })();
